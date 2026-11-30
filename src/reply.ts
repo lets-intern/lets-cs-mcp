@@ -1,5 +1,5 @@
 import type { Db } from './db.js'
-import { normalizeDateTime, todayKst } from './dates.js'
+import { normalizeDateTime, sinceKst, todayKst } from './dates.js'
 import type { LetsApi, Question } from './lets-api.js'
 import {
   countIntendedSendToday,
@@ -88,6 +88,12 @@ export async function submitReply(deps: Deps, input: SubmitInput): Promise<Reply
 
   const question = await api.getQuestion(input.challengeId, input.questionId)
   if (isAnswered(question)) return fail('이미 답변이 달린 문의다')
+
+  // 너무 오래된 문의에는 답하지 않는다. 접수일이 오늘 포함 questionWindowDays 일 안이어야 한다.
+  const receivedAt = normalizeDateTime(question.createDate)
+  if (receivedAt && receivedAt.slice(0, 10) < sinceKst(now(), settings.questionWindowDays)) {
+    return fail(`AI 답변 대상 기간(최근 ${settings.questionWindowDays}일) 밖의 문의다`)
+  }
 
   const template = input.templateId ? await getTemplate(db, input.templateId) : null
   const policyIds = await existingPolicyIds(db, input.policyIds ?? [])

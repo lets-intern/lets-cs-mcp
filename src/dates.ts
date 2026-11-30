@@ -25,3 +25,26 @@ export function daysBetween(from: string, to: string): number {
   const t = (d: string) => Date.UTC(Number(d.slice(0, 4)), Number(d.slice(5, 7)) - 1, Number(d.slice(8, 10)))
   return Math.round((t(to) - t(from)) / 86400000)
 }
+
+// 서버의 답변은 에디터(Lexical) JSON 으로 저장돼 있을 수 있다. 평문으로 바꿔 읽는다. JSON 이 아니면 그대로 돌려준다.
+type LexicalNode = { type?: string; text?: string; children?: LexicalNode[] }
+const BLOCKS = new Set(['paragraph', 'heading', 'listitem', 'quote', 'code'])
+
+export function answerToText(answer: string | null | undefined): string | null {
+  if (answer == null) return null
+  const raw = String(answer)
+  if (!raw.trim().startsWith('{')) return raw
+  try {
+    const root = (JSON.parse(raw) as { root?: LexicalNode }).root
+    if (!root || !Array.isArray(root.children)) return raw
+    const walk = (n: LexicalNode): string => {
+      if (n.type === 'linebreak') return '\n'
+      if (typeof n.text === 'string') return n.text
+      const inner = (n.children ?? []).map(walk).join('')
+      return n.type && BLOCKS.has(n.type) ? `${inner}\n` : inner
+    }
+    return walk(root).replace(/\n{3,}/g, '\n\n').trim()
+  } catch {
+    return raw
+  }
+}

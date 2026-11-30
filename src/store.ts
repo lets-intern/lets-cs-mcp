@@ -333,6 +333,8 @@ export type Settings = {
   autoSendEnabled: boolean
   maxSendPerDay: number
   answerFooter: string
+  // AI 가 답하는 문의는 접수일이 오늘 포함 이 일수 안인 것만이다(기본 3일)
+  questionWindowDays: number
 }
 
 const SETTING_KEYS = {
@@ -341,6 +343,7 @@ const SETTING_KEYS = {
   autoSendEnabled: 'auto_send_enabled',
   maxSendPerDay: 'max_send_per_day',
   answerFooter: 'answer_footer',
+  questionWindowDays: 'question_window_days',
 } as const
 
 // 처음에는 읽기 전용이고 디버깅 모드가 켜져 있으며 자동 전송은 꺼져 있다.
@@ -353,6 +356,7 @@ export async function getSettings(db: Db): Promise<Settings> {
     autoSendEnabled: (raw.get(SETTING_KEYS.autoSendEnabled) ?? '0') === '1',
     maxSendPerDay: Number(raw.get(SETTING_KEYS.maxSendPerDay) ?? '20'),
     answerFooter: raw.get(SETTING_KEYS.answerFooter) ?? '',
+    questionWindowDays: Number(raw.get(SETTING_KEYS.questionWindowDays) ?? '3'),
   }
 }
 
@@ -368,6 +372,7 @@ export async function saveSettings(db: Db, patch: Partial<Settings>): Promise<vo
   if (patch.autoSendEnabled !== undefined) entries.push([SETTING_KEYS.autoSendEnabled, patch.autoSendEnabled ? '1' : '0'])
   if (patch.maxSendPerDay !== undefined) entries.push([SETTING_KEYS.maxSendPerDay, String(patch.maxSendPerDay)])
   if (patch.answerFooter !== undefined) entries.push([SETTING_KEYS.answerFooter, patch.answerFooter])
+  if (patch.questionWindowDays !== undefined) entries.push([SETTING_KEYS.questionWindowDays, String(patch.questionWindowDays)])
   if (entries.length === 0) return
   await db.batch(
     entries.map(([key, value]) => ({

@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
-import { sinceKst, todayKst } from './dates.js'
+import { answerToText, normalizeDateTime, sinceKst, todayKst } from './dates.js'
 import type { Question } from './lets-api.js'
 import { submitReply, type Deps } from './reply.js'
 import {
@@ -43,7 +43,7 @@ export function pickQuestion(q: Question) {
     answerStatus: q.answerStatus,
     title: q.title,
     content: q.content,
-    answer: q.answer,
+    answer: answerToText(q.answer),
     challengeId: q.challengeId,
     challengeTitle: q.challengeTitle,
     userName: q.userName,
@@ -98,6 +98,8 @@ export async function createMcpServer(deps: Deps) {
         '정책 문서는 update_policy_doc 으로 정리할 수 있다(요약, 적용 상황, 태그, 본문 구조 정리). 의미를 바꾸지 말고, 고칠 때마다 editNote 에 이유를 적는다. 이전 내용은 이력에 남고 사람이 되돌릴 수 있다. 담당자와 원문 주소는 바꿀 수 없고, 삭제는 사람만 한다.',
         '모드(읽기 전용, 디버깅, 자동 전송, 하루 상한, 답변 끝 문구)와 템플릿의 자동 전송 허용은 읽기만 되고 바꿀 수 없다. 사람이 대시보드 설정에서만 바꾼다.',
         'debugMode 가 true 면 답변은 유저에게 가지 않고 기록만 된다. 이 기록을 보고 스스로 템플릿을 다듬는다.',
+        `AI 가 답하는 문의는 접수일이 오늘 포함 최근 ${settings.questionWindowDays}일 안인 것만이다. 기간 밖의 오래된 문의는 읽지도 답하지도 않는다.`,
+        '사람이 서버에 단 답변이 기준이다. compare_with_human_answers 로 내가 쓴 답과 사람이 단 답을 비교해, 차이가 반복되는 부분을 템플릿과 정책 정리에 반영해 스스로 배운다. 사람이 단 답을 내 답으로 덮어쓰지 않는다.',
         'page 는 모두 1부터 시작한다.',
       ].join('\n'),
     },
@@ -106,7 +108,10 @@ export async function createMcpServer(deps: Deps) {
   server.registerTool(
     'list_pending_questions',
     {
-      description: '챌린지 1:1 문의 목록을 읽는다. 기본은 아직 답변이 없는 문의(WAITING)이다.',
+      description:
+        '챌린지 1:1 문의 목록을 최신순으로 읽는다. 기본은 아직 답변이 없는 문의(WAITING)다. ' +
+        `WAITING 은 접수일이 오늘 포함 최근 ${settings.questionWindowDays}일 안인 문의만 돌려준다(AI 답변 대상 기간, 사람이 대시보드 설정에서 정한다). ` +
+        '응답의 windowEnded 가 true 면 더 읽을 대상이 없으니 다음 페이지를 부르지 않는다. 기간 밖의 오래된 문의는 답하지 않는다. COMPLETED 는 기간 제한 없이 읽는다.',
       inputSchema: {
         challengeId: z.number().int().optional().describe('비우면 모든 챌린지'),
         answerStatus: z.enum(['WAITING', 'COMPLETED']).default('WAITING'),
@@ -116,7 +121,19 @@ export async function createMcpServer(deps: Deps) {
     },
     async (args) => {
       const list = await api.listQuestions(args)
-      return asText({ questionList: list.questionList.map(pickQuestion), pageInfo: list.pageInfo })
+      if (args.answerStatus === 'COMPLETED') {
+        return asText({ questionList: list.questionList.map(pickQuestion), pageInfo: list.pageInfo })
+      }
+      // 서버는 최신순이다. 대상 기간보다 오래된 문의를 만나면 그 뒤는 모두 더 오래됐다.
+      const since = sinceKst(now(), settings.questionWindowDays)
+      const inWindow = list.questionList.filter((q) => (normalizeDateTime(q.createDate) ?? '9999').slice(0, 10) >= since)
+      const windowEnded = inWindow.length < list.questionList.length || list.questionList.length < args.size
+      return asText({
+        window: { days: settings.questionWindowDays, since },
+        windowEnded,
+        questionList: inWindow.map(pickQuestion),
+        pageInfo: list.pageInfo,
+      })
     },
   )
 
@@ -242,6 +259,7 @@ export async function createMcpServer(deps: Deps) {
           debugMode: settings.debugMode,
           autoSendEnabled: settings.autoSendEnabled,
           maxSendPerDay: settings.maxSendPerDay,
+          questionWindowDays: settings.questionWindowDays,
         },
         activeTemplates: templates.length,
         policyDocs: policies.length,
@@ -306,6 +324,51 @@ export async function createMcpServer(deps: Deps) {
           note: r.note,
         })),
       })
+    },
+  )
+
+  server.registerTool(
+    'compare_with_human_answers',
+    {
+      description:
+        '내가 쓴 답변(디버깅 기록과 초안)과, 같은 문의에 나중에 사람이 단 답변을 나란히 읽는다. 사람이 단 답변이 기준이다. ' +
+        '차이가 보이는 부분은 템플릿(update_template)과 정책 정리(update_policy_doc)에 반영해 스스로 배운다. ' +
+        'AI 가 유저에게 보낸 적이 없는 문의만 대상이라 서버에 달린 답변은 사람이 단 것이다.',
+      inputSchema: {
+        days: z.number().int().min(1).max(60).default(14).describe('최근 며칠 동안 내가 기록한 것 중에서'),
+        size: z.number().int().min(1).max(20).default(10).describe('비교할 쌍의 최대 개수'),
+      },
+    },
+    async ({ days, size }) => {
+      const since = sinceKst(now(), days)
+      const mine = (await listReplies(db, 200))
+        .filter((r) => (r.status === 'simulated' || r.status === 'draft') && r.updatedAt.slice(0, 10) >= since)
+        .slice(0, 80)
+      const pairs: unknown[] = []
+      let checked = 0
+      for (let i = 0; i < mine.length && pairs.length < size; i += 6) {
+        const chunk = mine.slice(i, i + 6)
+        const looked = await Promise.all(chunk.map((r) => api.getQuestion(r.challengeId, r.questionId).catch(() => null)))
+        chunk.forEach((r, k) => {
+          const q = looked[k]
+          checked++
+          const human = answerToText(q?.answer)
+          if (!q || !human?.trim() || pairs.length >= size) return
+          pairs.push({
+            questionId: r.questionId,
+            challengeTitle: r.challengeTitle,
+            questionContent: r.questionContent,
+            questionCreatedAt: r.questionCreatedAt,
+            humanAnswer: human,
+            myAnswer: r.body,
+            myRecordedAt: r.createdAt,
+            templateId: r.templateId,
+            templateTitle: r.templateTitle,
+            policyIds: r.policyIds,
+          })
+        })
+      }
+      return asText({ since, checked, found: pairs.length, pairs })
     },
   )
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { openDb } from './db.js'
 import { createTemplate, listActiveTemplates, setTemplateEnabled, type TemplateFields } from './store.js'
+import { answerToText } from './dates.js'
 import { NOW } from './test-helpers.js'
 
 const fields = (over: Partial<TemplateFields> = {}): TemplateFields => ({
@@ -37,5 +38,24 @@ describe('템플릿 유효기간', () => {
     await createTemplate(db, fields({ title: '11번', challengeId: 11 }), NOW)
     const titles = (await listActiveTemplates(db, '2026-11-27', 10)).map((t) => t.title).sort()
     expect(titles).toEqual(['10번', '전체'])
+  })
+})
+
+describe('답변 평문 변환', () => {
+  it('Lexical JSON 을 문단마다 줄바꿈이 있는 평문으로 바꾸고, 평문과 깨진 JSON 은 그대로 둔다', () => {
+    const json = JSON.stringify({
+      root: {
+        type: 'root',
+        children: [
+          { type: 'paragraph', children: [{ type: 'text', text: '안녕하세요.' }] },
+          { type: 'paragraph', children: [{ type: 'text', text: '첫 줄' }, { type: 'linebreak' }, { type: 'text', text: '둘째 줄' }] },
+          { type: 'list', children: [{ type: 'listitem', children: [{ type: 'text', text: '항목1' }] }, { type: 'listitem', children: [{ type: 'text', text: '항목2' }] }] },
+        ],
+      },
+    })
+    expect(answerToText(json)).toBe('안녕하세요.\n첫 줄\n둘째 줄\n항목1\n항목2')
+    expect(answerToText('그냥 평문')).toBe('그냥 평문')
+    expect(answerToText('{깨진 json')).toBe('{깨진 json')
+    expect(answerToText(null)).toBeNull()
   })
 })

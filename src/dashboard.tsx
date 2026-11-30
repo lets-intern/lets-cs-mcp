@@ -218,6 +218,7 @@ export function dashboard(d: DashboardDeps) {
       autoSendEnabled: body.autoSendEnabled === 'on',
       maxSendPerDay: max,
       answerFooter: String(body.answerFooter ?? ''),
+      questionWindowDays: Math.min(60, Math.max(1, intOrNull(body.questionWindowDays) ?? 3)),
     })
     return c.html(<SettingsBox settings={await getSettings(db)} saved />)
   })

@@ -302,8 +302,8 @@ const mask = (key: string) => key.slice(0, 4) + '*'.repeat(12)
 export const SCHEDULE_PROMPT = [
   'lets-cs MCP 로 챌린지 문의를 처리한다.',
   '1. get_overview 로 모드와 현황을 본다. readOnly 가 true 면 미답변 문의 수만 세어 보고하고 끝낸다.',
-  '2. get_debug_summary 와 list_debug_records 로 지난 디버깅 결과를 점검한다. 같은 유형을 계속 초안으로 처리했거나, 답변이 가이드와 어긋났거나, 템플릿 없이 쓴 문의가 많으면 update_template 으로 고치거나 save_template 으로 새 가이드를 만든다.',
-  '3. list_active_templates 로 오늘 유효한 가이드를 읽고, list_pending_questions 로 미답변 문의를 읽는다(page 는 1부터).',
+  '2. compare_with_human_answers 로 내 답과 사람이 나중에 단 답을 비교한다. 사람이 단 답이 기준이다. get_debug_summary 와 list_debug_records 로 지난 디버깅 결과를 점검한다. 같은 유형을 계속 초안으로 처리했거나, 답변이 가이드와 어긋났거나, 템플릿 없이 쓴 문의가 많으면 update_template 으로 고치거나 save_template 으로 새 가이드를 만든다.',
+  '3. list_active_templates 로 오늘 유효한 가이드를 읽고, list_pending_questions 로 대상 기간(설정, 기본 3일) 안의 미답변 문의를 읽는다(page 는 1부터). windowEnded 가 true 면 멈추고 오래된 문의는 건드리지 않는다.',
   '4. 문의 하나씩 내용을 읽고 맞는 가이드를 고른다. 가이드 문구를 그대로 복사하지 말고, 그 문의의 상황과 말투에 맞춰 직접 답변을 쓴다. 확인하지 못한 환불, 환급 가능 여부는 단정하지 않는다.',
   '5. reply_question 을 부른다. 참고한 템플릿 id 를 templateId 에 넣고, 템플릿의 autoSend 가 true 면 mode 를 send, 아니면 draft 로 한다. debugMode 가 true 면 유저에게 가지 않고 기록만 되니 평소처럼 진행한다.',
   '6. 맞는 가이드가 없거나 애매한 문의는 건드리지 않는다. 모드와 자동 전송 허용은 바꿀 수 없다.',
@@ -365,6 +365,9 @@ export const SettingsBox: FC<{ settings: Settings; saved?: boolean }> = ({ setti
         <input type="checkbox" name="autoSendEnabled" checked={settings.autoSendEnabled} />
         자동 전송 허용 (끄면 mode=send 도 모두 초안으로 저장된다. 켜도 디버깅 모드가 켜져 있으면 실제로는 보내지 않는다)
       </label>
+      <label for="questionWindowDays">AI 답변 대상 기간 (일)</label>
+      <input id="questionWindowDays" name="questionWindowDays" type="number" min="1" max="60" value={settings.questionWindowDays} />
+      <p class="muted">문의 접수일이 오늘 포함 이 일수 안인 미답변 문의에만 AI 가 답한다. 더 오래된 문의는 읽지도 답하지도 않는다.</p>
       <label for="maxSendPerDay">하루 전송 상한</label>
       <input id="maxSendPerDay" name="maxSendPerDay" type="number" min="1" max="200" value={settings.maxSendPerDay} />
       <label for="answerFooter">답변 끝에 붙일 문구 (전송할 때만 붙는다)</label>
@@ -838,8 +841,8 @@ export const WorkflowPage: FC<{ settings: Settings; lastRecordAt: string | null;
           <div class="stop">읽기 전용이 켜져 있으면 미답변 문의 수만 세어 보고하고 여기서 끝낸다.</div>
         </Step>
 
-        <Step n="2" title="지난 결과 점검" tools={['get_debug_summary', 'list_debug_records']}>
-          최근 디버깅 기록에서 어느 유형이 몰렸는지, 한 번도 안 쓰인 정책이 있는지, 템플릿이나 정책 근거 없이 쓴 답변이 많은지 본다.
+        <Step n="2" title="지난 결과 점검" tools={['compare_with_human_answers', 'get_debug_summary', 'list_debug_records']}>
+          내가 쓴 답과 사람이 나중에 서버에 단 답을 나란히 비교한다. 사람이 단 답이 기준이다. 어느 유형이 몰렸는지, 한 번도 안 쓰인 정책이 있는지, 근거 없이 쓴 답변이 많은지도 본다.
         </Step>
 
         <Step n="3" title="스스로 개선" tools={['update_template', 'save_template', 'update_policy_doc', 'save_policy_doc']}>
@@ -847,7 +850,7 @@ export const WorkflowPage: FC<{ settings: Settings; lastRecordAt: string | null;
         </Step>
 
         <Step n="4" title="미답변 문의 읽기" tools={['list_pending_questions']}>
-          답변이 없는 문의를 1페이지부터 읽는다. 이메일과 전화번호는 내려오지 않는다.
+          접수일이 최근 N일(설정, 기본 3일) 안인 미답변 문의만 1페이지부터 읽는다. 더 오래된 문의는 읽지도 답하지도 않는다. 이메일과 전화번호는 내려오지 않는다.
         </Step>
 
         <Step n="5" title="문의마다 정책과 템플릿 찾기" tools={['search_policy_docs', 'list_policy_docs', 'get_policy_doc', 'list_active_templates']}>
@@ -939,9 +942,9 @@ export const WorkflowDocPage: FC<{ settings: Settings }> = ({ settings }) => (
       <h2>단계별 설명</h2>
       <div class="in">
         <p>1. 현황 확인: get_overview 로 모드와 현황을 읽는다. 읽기 전용이면 쓰기 도구가 보이지 않으므로 문의 수만 보고하고 끝난다.</p>
-        <p>2. 지난 결과 점검: get_debug_summary 와 list_debug_records 로 어제까지의 기록을 본다. 정책 사용 현황에서 한 번도 안 쓰인 정책과 근거 없는 답변을 찾는다.</p>
+        <p>2. 지난 결과 점검: compare_with_human_answers 로 내가 쓴 답과 사람이 나중에 단 답을 비교한다. 사람이 단 답이 기준이므로 차이가 반복되는 부분을 3단계에서 템플릿과 정책 정리에 반영한다. get_debug_summary 와 list_debug_records 로 정책 사용 현황과 근거 없는 답변도 본다.</p>
         <p>3. 개선: 템플릿은 update_template, save_template 으로, 정책 문서는 update_policy_doc, save_policy_doc 으로 정리한다. 정책은 의미를 바꾸지 않고 editNote 에 이유를 적는다. 이전 내용은 정책 수정 이력에 남는다.</p>
-        <p>4. 문의 읽기: list_pending_questions 로 미답변 문의를 읽는다. 페이지는 1부터 시작한다.</p>
+        <p>4. 문의 읽기: list_pending_questions 로 대상 기간 안의 미답변 문의를 읽는다. 대상 기간은 설정의 전송 설정에서 사람이 정하고 기본은 3일이다. 기간 밖의 문의는 읽지도 답하지도 않고, reply_question 도 서버가 거부한다. 페이지는 1부터 시작한다.</p>
         <p>5. 정책과 템플릿 찾기: 정책이 걸린 문의는 search_policy_docs 나 list_policy_docs 로 문서를 찾고 get_policy_doc 으로 전문을 읽는다. 조건과 예외가 본문 안에 있어 요약만 보고 답하지 않는다.</p>
         <p>6. 답변 작성: 가이드를 참고해 문의에 맞게 직접 쓴다.</p>
         <p>7. 기록 또는 전송: reply_question 에 templateId 와 policyIds 를 넣는다. 결과는 아래 모드별 규칙을 따른다.</p>

@@ -37,6 +37,7 @@ describe('MCP 엔드포인트', () => {
       'get_overview',
       'get_debug_summary',
       'list_debug_records',
+      'compare_with_human_answers',
       'list_replies',
     ])
     await saveSettings(db, { readOnly: false })
@@ -621,5 +622,79 @@ describe('목록은 최신순이고 스크롤하면 이어서 불러온다', () 
 
     const templates = await get('/templates')
     expect(templates.indexOf('새 템플릿')).toBeLessThan(templates.indexOf('오래된 템플릿')) // 우선순위가 높아도 화면은 최신순
+  })
+})
+
+describe('AI 답변 대상 기간', () => {
+  const lexical = (text: string) =>
+    JSON.stringify({ root: { type: 'root', children: [{ type: 'paragraph', children: [{ type: 'text', text }] }, { type: 'paragraph', children: [{ type: 'text', text: '두 번째 줄' }] }] } })
+  const call = async (app: { fetch: (r: Request) => Promise<Response> | Response }, name: string, args: unknown) => {
+    const r = (await (await app.fetch(rpc('tools/call', { name, arguments: args }, 'secret'))).json()).result
+    const text = r.content[0].text as string
+    return { isError: Boolean(r.isError), text, body: /^[[{]/.test(text) ? JSON.parse(text) : null }
+  }
+
+  it('미답변 목록은 기간(기본 3일) 안의 문의만 주고, 오래된 문의를 만나면 끝났다고 알린다', async () => {
+    const { app, db } = await setup([
+      question({ id: 3, createDate: '2026-11-27T01:00:00' }),
+      question({ id: 2, createDate: '2026-11-25T10:00:00' }), // 3일째(오늘 포함)라 대상
+      question({ id: 1, createDate: '2026-11-24T23:59:59' }), // 기간 밖
+    ])
+    const { getSettings } = await import('./store.js')
+    expect((await getSettings(db)).questionWindowDays).toBe(3)
+
+    const r = await call(app, 'list_pending_questions', {})
+    expect(r.body.questionList.map((q: { id: number }) => q.id)).toEqual([3, 2])
+    expect(r.body.windowEnded).toBe(true)
+    expect(r.body.window).toEqual({ days: 3, since: '2026-11-25' })
+
+    const done = await call(app, 'list_pending_questions', { answerStatus: 'COMPLETED' })
+    expect(done.body.window).toBeUndefined() // 완료 문의는 학습용이라 기간 제한이 없다
+  })
+
+  it('기간 밖 문의에는 답변 기록도 거부하고, 기간을 넓히면 허용한다', async () => {
+    const { app, db } = await setup([question({ id: 1, createDate: '2026-11-20T10:00:00' })])
+    const { saveSettings } = await import('./store.js')
+    await saveSettings(db, { readOnly: false })
+    const body = { challengeId: 10, questionId: 1, body: '답변', mode: 'draft' }
+    const refused = await call(app, 'reply_question', body)
+    expect(refused.isError).toBe(true)
+    expect(refused.text).toContain('대상 기간(최근 3일) 밖')
+
+    await saveSettings(db, { questionWindowDays: 10 })
+    expect((await call(app, 'reply_question', body)).isError).toBe(false)
+  })
+
+  it('대시보드 전송 설정에서 기간을 바꾼다(1~60일로 제한)', async () => {
+    const { app, db } = await setup()
+    const { getSettings } = await import('./store.js')
+    const cookie = await login(app)
+    expect(await (await app.request('/settings/send', { headers: { cookie } })).text()).toContain('AI 답변 대상 기간')
+    await app.request('/settings', form(cookie, 'maxSendPerDay=20&answerFooter=&questionWindowDays=7'))
+    expect((await getSettings(db)).questionWindowDays).toBe(7)
+    await app.request('/settings', form(cookie, 'maxSendPerDay=20&answerFooter=&questionWindowDays=999'))
+    expect((await getSettings(db)).questionWindowDays).toBe(60)
+    await app.request('/settings', form(cookie, 'maxSendPerDay=20&answerFooter=&questionWindowDays=abc'))
+    expect((await getSettings(db)).questionWindowDays).toBe(3)
+  })
+
+  it('내 답과 사람이 나중에 단 답을 나란히 비교하고, 서버의 Lexical JSON 답변은 평문으로 읽는다', async () => {
+    const { app, db, deps, questions } = await setup([question({ id: 1 }), question({ id: 2 })])
+    const { saveSettings } = await import('./store.js')
+    const { submitReply } = await import('./reply.js')
+    await saveSettings(db, { readOnly: false })
+    await submitReply(deps, { challengeId: 10, questionId: 1, body: 'AI 가 쓴 답1', mode: 'draft' })
+    await submitReply(deps, { challengeId: 10, questionId: 2, body: 'AI 가 쓴 답2', mode: 'draft' })
+
+    let r = await call(app, 'compare_with_human_answers', {})
+    expect(r.body).toMatchObject({ found: 0, checked: 2 }) // 아직 사람이 답하지 않았다
+
+    questions.set(1, question({ id: 1, answerStatus: 'COMPLETED', answer: lexical('사람이 단 답1') }))
+    r = await call(app, 'compare_with_human_answers', {})
+    expect(r.body.found).toBe(1)
+    expect(r.body.pairs[0]).toMatchObject({ questionId: 1, myAnswer: 'AI 가 쓴 답1', humanAnswer: '사람이 단 답1\n두 번째 줄', questionContent: '환불하고 싶어요' })
+
+    const q = await call(app, 'get_question', { challengeId: 10, questionId: 1 })
+    expect(q.body.answer).toBe('사람이 단 답1\n두 번째 줄') // 다른 도구도 평문으로 준다
   })
 })
