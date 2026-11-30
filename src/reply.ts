@@ -20,7 +20,7 @@ import {
 export type Deps = { db: Db; api: LetsApi; now: () => Date }
 
 export type ReplyResult =
-  | { ok: true; status: 'draft' | 'simulated' | 'sent'; replyId: number; note?: string }
+  | { ok: true; status: 'draft' | 'simulated' | 'saved' | 'sent'; replyId: number; note?: string }
   | { ok: false; reason: string }
 
 const fail = (reason: string): ReplyResult => ({ ok: false, reason })
@@ -36,6 +36,13 @@ async function deliverAnswer(deps: Deps, challengeId: number, questionId: number
   if (debugMode) throw new Error('디버깅 모드에서는 유저에게 답변을 보낼 수 없다')
   // 서버에는 어드민 편집기 형식(Lexical)으로 저장한다. 노출은 켜지 않는다. 노출은 어드민에서 사람이 정한다.
   await deps.api.saveAnswer(challengeId, questionId, textToLexical(answer))
+}
+
+// 수강생에게 보이게 켜는 유일한 통로다. 자동 전송 조건을 통과한 답변에만 부른다. 디버깅 모드에서는 막힌다.
+async function exposeAnswer(deps: Deps, challengeId: number, questionId: number): Promise<void> {
+  const { debugMode } = await getSettings(deps.db)
+  if (debugMode) throw new Error('디버깅 모드에서는 노출을 켤 수 없다')
+  await deps.api.setVisibility(challengeId, questionId, true)
 }
 
 export type SubmitInput = {
@@ -59,8 +66,10 @@ async function decide(
 ): Promise<Decision> {
   if (input.mode === 'draft') return { intended: 'draft', reason: 'mode=draft 로 요청됨' }
   const today = todayKst(deps.now())
-  // 디버깅 중에는 전역 자동 전송 스위치가 꺼져 있어도 켜졌다고 가정하고 템플릿 단위 판단을 본다.
-  if (!settings.autoSendEnabled && !settings.debugMode) return { intended: 'draft', reason: '자동 전송이 꺼져 있다' }
+  // 디버깅에서는 자동 전송 테스트 스위치를, 운영에서는 자동 전송 스위치를 본다. 둘은 따로 켜고 끈다.
+  if (settings.debugMode ? !settings.debugAutoSendTest : !settings.autoSendEnabled) {
+    return { intended: 'draft', reason: settings.debugMode ? '자동 전송 테스트가 꺼져 있다' : '자동 전송이 꺼져 있다' }
+  }
   if (!template) return { intended: 'draft', reason: 'templateId 가 없거나 템플릿을 찾지 못했다' }
   if (templateStatus(template, today) !== 'active') return { intended: 'draft', reason: '유효하지 않은 템플릿이다' }
   if (template.challengeId !== null && template.challengeId !== input.challengeId) {
@@ -85,7 +94,7 @@ export async function submitReply(deps: Deps, input: SubmitInput): Promise<Reply
   if (body.includes('{{')) return fail('치환되지 않은 {{변수}} 가 남아 있다')
 
   const open = await findOpenReply(db, input.questionId)
-  if (open?.status === 'sent') return fail('이미 전송한 문의다')
+  if (open?.status === 'sent' || open?.status === 'saved') return fail('이미 전송한 문의다')
 
   const question = await api.getQuestion(input.challengeId, input.questionId)
   if (isAnswered(question)) return fail('이미 답변이 달린 문의다')
@@ -114,7 +123,7 @@ export async function submitReply(deps: Deps, input: SubmitInput): Promise<Reply
     intended,
     policyIds,
   }
-  const upsert = async (status: 'draft' | 'simulated' | 'sent', text: string, note: string) =>
+  const upsert = async (status: 'draft' | 'simulated' | 'saved' | 'sent', text: string, note: string) =>
     open
       ? updateReply(
           db,
@@ -130,15 +139,14 @@ export async function submitReply(deps: Deps, input: SubmitInput): Promise<Reply
     // 유저에게는 보내지 않는다. 문의와 템플릿, 쓴 답변, 운영이었다면 어떻게 됐을지를 남긴다.
     const note =
       intended === 'send'
-        ? `운영이었다면 자동 전송 (템플릿 #${input.templateId}). 디버깅 모드라 보내지 않음`
-        : `운영이었다면 초안: ${reason}`
+        ? `운영이었다면 자동 전송으로 노출 (템플릿 #${input.templateId}). 디버깅 모드라 서버에 저장하지 않음`
+        : `운영이었다면 어드민에 비노출로 저장: ${reason}`
     const row = await upsert('simulated', finalBody, note)
-    return { ok: true, status: 'simulated', replyId: row.id, note: '디버깅 모드라 유저에게 보내지 않고 기록만 했다' }
+    return { ok: true, status: 'simulated', replyId: row.id, note: '디버깅 모드라 서버에 저장하지 않고 이 서버에 기록만 했다' }
   }
 
-  // 디버깅이 꺼져 있으면 어드민에 바로 저장한다(노출 꺼짐). 수강생에게 보일지는 어드민에서 사람이 정한다.
-  const used = await countRepliesToday(db, todayKst(now()), 'sent')
-  if (used >= settings.maxSendPerDay) return fail(`오늘 어드민 전달 상한(${settings.maxSendPerDay}건)에 도달했다`)
+  // 운영 모드: 답변을 어드민 서버에 저장한다. 저장한 답변은 비노출이라 수강생에게는 안 보인다.
+  // 자동 전송 조건을 통과한 답변만 이어서 노출을 켜서 수강생에게 보낸다. 나머지는 어드민에서 사람이 노출을 정한다.
   try {
     await deliverAnswer(deps, input.challengeId, input.questionId, finalBody)
   } catch (e) {
@@ -146,8 +154,20 @@ export async function submitReply(deps: Deps, input: SubmitInput): Promise<Reply
     if (!open) await insertReply(db, { ...base, status: 'failed', body: textToLexical(body), error, note: '렛츠 API 호출 실패' }, now())
     return fail(`저장 실패: ${error}`)
   }
-  const row = await upsert('sent', finalBody, '어드민에 비노출 답변으로 저장함')
-  return { ok: true, status: 'sent', replyId: row.id, note: '어드민에 비노출로 저장했다. 수강생에게 보일지는 어드민에서 사람이 정한다' }
+  if (intended === 'send') {
+    try {
+      await exposeAnswer(deps, input.challengeId, input.questionId)
+    } catch (e) {
+      // 저장은 됐고 노출만 못 켠 것이다. 수강생에게는 안 보이는 안전한 쪽이라 어드민에서 노출하면 된다.
+      const error = e instanceof Error ? e.message : String(e)
+      const row = await upsert('saved', finalBody, `자동 노출 실패라 비노출 상태다. 어드민에서 노출해야 한다: ${error}`)
+      return { ok: true, status: 'saved', replyId: row.id, note: `어드민에 비노출로 저장했다. 자동 노출은 실패했다: ${error}` }
+    }
+    const row = await upsert('sent', finalBody, `자동 전송으로 노출함 (템플릿 #${input.templateId})`)
+    return { ok: true, status: 'sent', replyId: row.id, note: '자동 전송 조건을 통과해 노출까지 켰다. 수강생에게 보인다' }
+  }
+  const row = await upsert('saved', finalBody, reason ? `어드민에 비노출로 저장함: ${reason}` : '어드민에 비노출로 저장함')
+  return { ok: true, status: 'saved', replyId: row.id, note: '어드민에 비노출로 저장했다. 수강생에게 보일지는 어드민에서 사람이 정한다' }
 }
 
 // 대시보드에서 사람이 초안을 실제로 보낼 때. 자동 전송 조건은 보지 않지만
@@ -170,8 +190,8 @@ export async function sendDraft(deps: Deps, replyId: number): Promise<ReplyResul
   } catch (e) {
     return fail(`전송 실패: ${e instanceof Error ? e.message : String(e)}`)
   }
-  const row = await updateReply(db, reply.id, { status: 'sent', body: textToLexical(payload), note: '어드민에 비노출 답변으로 저장함 (대시보드에서 사람이 보냄)' }, now())
-  return { ok: true, status: 'sent', replyId: row.id }
+  const row = await updateReply(db, reply.id, { status: 'saved', body: textToLexical(payload), note: '어드민에 비노출 답변으로 저장함 (대시보드에서 사람이 보냄)' }, now())
+  return { ok: true, status: 'saved', replyId: row.id }
 }
 
 export async function discardDraft(deps: Deps, replyId: number): Promise<boolean> {

@@ -198,10 +198,9 @@ describe('대시보드', () => {
     expect(await get('/connect/prompt')).toContain('lets-cs MCP 로 챌린지 문의를 처리한다')
 
     const mode = await get('/settings')
-    expect(mode).toContain('읽기 전용 모드')
-    expect(mode).toContain('디버깅 모드')
-    expect(mode).toContain('읽기 전용 끄기')
-    expect(await get('/settings/send')).toContain('하루 전송 상한')
+    for (const name of ['읽기 전용', '디버깅', '운영', '자동 전송']) expect(mode).toContain(name)
+    expect(mode).toContain('운영 모드로 전환')
+    expect(await get('/settings/send')).toContain('하루 자동 전송 상한')
     expect(await get('/settings/env')).toContain('http://lets.test')
 
     const templates = await get('/templates')
@@ -224,15 +223,32 @@ describe('대시보드', () => {
     expect(await get('/policies')).toContain('>새 정책</a>')
   })
 
-  it('읽기 전용 버튼이 설정을 바꾼다', async () => {
+  it('동작 모드 버튼이 읽기 전용, 디버깅, 운영을 오간다', async () => {
     const { app, db } = await setup()
+    const { getSettings, modeOf } = await import('./store.js')
     const cookie = await login(app)
-    const off = await app.request('/settings/read-only', form(cookie, 'value=0'))
-    expect(await off.text()).toContain('읽기 전용 켜기')
+    expect(modeOf(await getSettings(db))).toBe('readOnly') // 처음에는 읽기 전용
+    const debug = await app.request('/settings/mode', form(cookie, 'value=debug'))
+    expect(await debug.text()).toContain('운영 모드로 전환')
+    expect(await getSettings(db)).toMatchObject({ readOnly: false, debugMode: true })
+    await app.request('/settings/mode', form(cookie, 'value=live'))
+    expect(await getSettings(db)).toMatchObject({ readOnly: false, debugMode: false })
+    // 읽기 전용으로 돌리면 디버깅도 함께 켜져, 다시 풀어도 곧바로 운영이 되지 않는다
+    await app.request('/settings/mode', form(cookie, 'value=readOnly'))
+    expect(await getSettings(db)).toMatchObject({ readOnly: true, debugMode: true })
+    expect((await app.request('/settings/mode', form(cookie, 'value=nope'))).status).toBe(400)
+  })
+
+  it('자동 전송 스위치는 디버깅 테스트와 운영 실제 전송이 따로다', async () => {
+    const { app, db } = await setup()
     const { getSettings } = await import('./store.js')
-    expect((await getSettings(db)).readOnly).toBe(false)
-    await app.request('/settings/read-only', form(cookie, 'value=1'))
-    expect((await getSettings(db)).readOnly).toBe(true)
+    const cookie = await login(app)
+    expect(await getSettings(db)).toMatchObject({ debugAutoSendTest: true, autoSendEnabled: false })
+    await app.request('/settings/auto', form(cookie, 'kind=test&value=0'))
+    expect(await getSettings(db)).toMatchObject({ debugAutoSendTest: false, autoSendEnabled: false })
+    await app.request('/settings/auto', form(cookie, 'kind=live&value=1'))
+    expect(await getSettings(db)).toMatchObject({ debugAutoSendTest: false, autoSendEnabled: true })
+    expect((await app.request('/settings/auto', form(cookie, 'kind=x&value=1'))).status).toBe(400)
   })
 
   it('템플릿을 만들고 끄고 지운다', async () => {
@@ -256,19 +272,6 @@ describe('대시보드', () => {
     expect(await toggled.text()).toContain('켜기')
     const del = await app.request('/templates/1', form(cookie, '', 'DELETE'))
     expect(del.status).toBe(200)
-  })
-
-  it('디버깅 모드 버튼이 설정을 바꾼다', async () => {
-    const { app, db } = await setup()
-    const { getSettings } = await import('./store.js')
-    const cookie = await login(app)
-    const home = await (await app.request('/', { headers: { cookie } })).text()
-    expect(home).toContain('디버깅 모드')
-    const off = await app.request('/settings/debug', form(cookie, 'value=0'))
-    expect(await off.text()).toContain('디버깅 모드 켜기')
-    expect((await getSettings(db)).debugMode).toBe(false)
-    await app.request('/settings/debug', form(cookie, 'value=1'))
-    expect((await getSettings(db)).debugMode).toBe(true)
   })
 
   it('디버깅 경과에 문의, 템플릿, 쓴 답변, 운영이었다면의 결과가 쌓여 보인다', async () => {

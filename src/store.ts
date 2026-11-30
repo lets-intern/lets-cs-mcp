@@ -330,6 +330,9 @@ export type Settings = {
   readOnly: boolean
   // 디버깅 모드. 켜져 있으면 유저에게는 어떤 경로로도 보내지 않고 기록만 한다.
   debugMode: boolean
+  // 디버깅 모드에서 자동 전송이었다면 어떻게 됐을지 판단해 기록할지(테스트). 서버에는 아무것도 보내지 않는다
+  debugAutoSendTest: boolean
+  // 운영 모드에서 켜진 템플릿과 같은 상황이면 노출까지 켜서 수강생에게 실제로 자동 전송할지
   autoSendEnabled: boolean
   maxSendPerDay: number
   answerFooter: string
@@ -340,6 +343,7 @@ export type Settings = {
 const SETTING_KEYS = {
   readOnly: 'read_only',
   debugMode: 'debug_mode',
+  debugAutoSendTest: 'debug_auto_send_test',
   autoSendEnabled: 'auto_send_enabled',
   maxSendPerDay: 'max_send_per_day',
   answerFooter: 'answer_footer',
@@ -353,6 +357,7 @@ export async function getSettings(db: Db): Promise<Settings> {
   return {
     readOnly: (raw.get(SETTING_KEYS.readOnly) ?? '1') === '1',
     debugMode: (raw.get(SETTING_KEYS.debugMode) ?? '1') === '1',
+    debugAutoSendTest: (raw.get(SETTING_KEYS.debugAutoSendTest) ?? '1') === '1',
     autoSendEnabled: (raw.get(SETTING_KEYS.autoSendEnabled) ?? '0') === '1',
     maxSendPerDay: Number(raw.get(SETTING_KEYS.maxSendPerDay) ?? '20'),
     answerFooter: raw.get(SETTING_KEYS.answerFooter) ?? '',
@@ -365,10 +370,18 @@ export async function getDbCreatedAt(db: Db): Promise<string> {
   return res.rows[0] ? String(res.rows[0].value) : '알 수 없음'
 }
 
+// 동작 모드는 세 가지다. 읽기 전용은 문의 읽기만, 디버깅은 서버에 아무것도 쓰지 않고 기록만, 운영은 실제로 서버에 저장한다.
+export type Mode = 'readOnly' | 'debug' | 'live'
+export const modeOf = (s: Pick<Settings, 'readOnly' | 'debugMode'>): Mode => (s.readOnly ? 'readOnly' : s.debugMode ? 'debug' : 'live')
+// 읽기 전용으로 돌려도 디버깅은 켜 둔다. 읽기 전용을 풀었을 때 곧바로 운영이 되지 않게 하려는 것이다.
+export const modePatch = (m: Mode): Pick<Settings, 'readOnly' | 'debugMode'> =>
+  m === 'readOnly' ? { readOnly: true, debugMode: true } : m === 'debug' ? { readOnly: false, debugMode: true } : { readOnly: false, debugMode: false }
+
 export async function saveSettings(db: Db, patch: Partial<Settings>): Promise<void> {
   const entries: [string, string][] = []
   if (patch.readOnly !== undefined) entries.push([SETTING_KEYS.readOnly, patch.readOnly ? '1' : '0'])
   if (patch.debugMode !== undefined) entries.push([SETTING_KEYS.debugMode, patch.debugMode ? '1' : '0'])
+  if (patch.debugAutoSendTest !== undefined) entries.push([SETTING_KEYS.debugAutoSendTest, patch.debugAutoSendTest ? '1' : '0'])
   if (patch.autoSendEnabled !== undefined) entries.push([SETTING_KEYS.autoSendEnabled, patch.autoSendEnabled ? '1' : '0'])
   if (patch.maxSendPerDay !== undefined) entries.push([SETTING_KEYS.maxSendPerDay, String(patch.maxSendPerDay)])
   if (patch.answerFooter !== undefined) entries.push([SETTING_KEYS.answerFooter, patch.answerFooter])
@@ -386,7 +399,8 @@ export async function saveSettings(db: Db, patch: Partial<Settings>): Promise<vo
 // ---------- 답변 기록 ----------
 
 // simulated 는 디버깅 기록이다. 유저에게 보내지 않고 '이 문의에 이런 답변을 달았다' 만 남긴 기록이다.
-export type ReplyStatus = 'draft' | 'simulated' | 'sent' | 'failed' | 'discarded'
+// saved: 어드민에 비노출로 저장함(노출은 사람이 정한다). sent: 자동 전송으로 노출까지 켬. simulated: 디버깅 기록
+export type ReplyStatus = 'draft' | 'simulated' | 'saved' | 'sent' | 'failed' | 'discarded'
 
 export type Reply = {
   id: number
@@ -489,7 +503,7 @@ export async function getReply(db: Db, id: number): Promise<Reply | null> {
 // 한 문의에는 초안, 디버깅 기록, 전송됨 중 하나만 열려 있게 유지한다. 그래야 sent 가 초안과 겹치지 않는다.
 export async function findOpenReply(db: Db, questionId: number): Promise<Reply | null> {
   const res = await db.execute({
-    sql: "SELECT * FROM replies WHERE question_id = ? AND status IN ('draft','simulated','sent') ORDER BY id DESC LIMIT 1",
+    sql: "SELECT * FROM replies WHERE question_id = ? AND status IN ('draft','simulated','saved','sent') ORDER BY id DESC LIMIT 1",
     args: [questionId],
   })
   return res.rows[0] ? toReply(res.rows[0]) : null

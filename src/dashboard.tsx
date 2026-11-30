@@ -21,6 +21,7 @@ import {
   getPolicyDoc,
   getPolicyRevision,
   getSettings,
+  modePatch,
   getTemplate,
   listActiveTemplates,
   listDebugRecords,
@@ -40,7 +41,6 @@ import {
 import {
   ConnectConfigPage,
   ConnectPage,
-  DebugBox,
   DebugRecordCards,
   DebugRecordsPage,
   DebugSummaryPage,
@@ -56,7 +56,7 @@ import {
   PolicyItem,
   PolicyItems,
   PromptPage,
-  ReadOnlyBox,
+  ModeBox,
   SettingsBox,
   SettingsEnvPage,
   SettingsModePage,
@@ -196,18 +196,24 @@ export function dashboard(d: DashboardDeps) {
     return c.html(<SettingsEnvPage apiBase={d.apiBase} dbKind={d.dbKind} dbCreatedAt={await getDbCreatedAt(db)} />)
   })
 
-  app.post('/settings/read-only', async (c) => {
+  app.post('/settings/mode', async (c) => {
     const { db } = await d.getDeps()
     const body = await c.req.parseBody()
-    await saveSettings(db, { readOnly: body.value === '1' })
-    return c.html(<ReadOnlyBox readOnly={(await getSettings(db)).readOnly} />)
+    const mode = body.value
+    if (mode !== 'readOnly' && mode !== 'debug' && mode !== 'live') return c.body(null, 400)
+    await saveSettings(db, modePatch(mode))
+    return c.html(<ModeBox settings={await getSettings(db)} />)
   })
 
-  app.post('/settings/debug', async (c) => {
+  // 자동 전송 스위치. test 는 디버깅 모드의 테스트, live 는 운영 모드의 실제 자동 전송이다.
+  app.post('/settings/auto', async (c) => {
     const { db } = await d.getDeps()
     const body = await c.req.parseBody()
-    await saveSettings(db, { debugMode: body.value === '1' })
-    return c.html(<DebugBox debugMode={(await getSettings(db)).debugMode} />)
+    const on = body.value === '1'
+    if (body.kind === 'test') await saveSettings(db, { debugAutoSendTest: on })
+    else if (body.kind === 'live') await saveSettings(db, { autoSendEnabled: on })
+    else return c.body(null, 400)
+    return c.html(<ModeBox settings={await getSettings(db)} />)
   })
 
   app.post('/settings', async (c) => {
@@ -215,7 +221,6 @@ export function dashboard(d: DashboardDeps) {
     const body = await c.req.parseBody()
     const max = Math.min(200, Math.max(1, intOrNull(body.maxSendPerDay) ?? 20))
     await saveSettings(db, {
-      autoSendEnabled: body.autoSendEnabled === 'on',
       maxSendPerDay: max,
       answerFooter: String(body.answerFooter ?? ''),
       questionWindowDays: Math.min(60, Math.max(1, intOrNull(body.questionWindowDays) ?? 3)),

@@ -82,6 +82,10 @@ export function createLetsApi(env: Env, fetchImpl: typeof fetch = fetch) {
     getQuestion(challengeId: number, questionId: number) {
       return request<Question>('GET', `/api/v2/admin/challenge/${challengeId}/questions/${questionId}`)
     },
+    // 답변을 수강생에게 보일지 정한다. 저장한 답변은 기본이 비노출이다
+    setVisibility(challengeId: number, questionId: number, isVisible: boolean) {
+      return request<null>('PATCH', `/api/v2/admin/challenge/${challengeId}/questions/${questionId}/visibility`, { isVisible })
+    },
     saveAnswer(challengeId: number, questionId: number, answer: string) {
       return request<null>('PATCH', `/api/v2/admin/challenge/${challengeId}/questions/${questionId}/answer`, { answer })
     },

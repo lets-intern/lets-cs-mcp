@@ -1,7 +1,9 @@
 import type { FC, PropsWithChildren } from 'hono/jsx'
 import { answerToText, daysBetween } from './dates.js'
 import {
+  modeOf,
   templateStatus,
+  type Mode,
   type PolicyDoc,
   type PolicyRevision,
   type Reply,
@@ -226,59 +228,85 @@ export const LoginPage: FC<{ error?: boolean }> = ({ error }) => (
 
 // ---------- 대시보드 ----------
 
-export const ReadOnlyBox: FC<{ readOnly: boolean }> = ({ readOnly }) => (
-  <section class="box" id="ro-box">
-    <h2>
-      읽기 전용 모드 <span class="tag">{readOnly ? '켜짐' : '꺼짐'}</span>
-    </h2>
-    <div class="in">
-      <p>
-        {readOnly
-          ? '쓰기가 막혀 있다. MCP 에서 reply_question 도구가 사라지고, 대시보드의 초안 전송도 막힌다. 읽기와 템플릿 편집만 된다.'
-          : '쓰기가 열려 있다. 답변을 어드민에 비노출로 저장할 수 있다. 수강생에게 보일지는 어드민에서 정한다.'}
-      </p>
-      <div class="actions">
-        <button
-          class={readOnly ? 'on' : ''}
-          hx-post="/settings/read-only"
-          hx-vals={JSON.stringify({ value: readOnly ? '0' : '1' })}
-          hx-target="#ro-box"
-          hx-swap="outerHTML"
-          hx-confirm={readOnly ? '쓰기를 허용한다. 계속할까?' : undefined}
-        >
-          {readOnly ? '읽기 전용 끄기 (쓰기 허용)' : '읽기 전용 켜기'}
-        </button>
-      </div>
-    </div>
-  </section>
-)
+const MODE_NAME: Record<Mode, string> = { readOnly: '읽기 전용', debug: '디버깅', live: '운영' }
+const MODE_INFO: { mode: Mode; name: string; text: string }[] = [
+  { mode: 'readOnly', name: '읽기 전용', text: '어떤 문의가 왔는지 읽기만 한다. 답변을 쓰는 도구가 사라진다. 템플릿과 정책 편집은 된다.' },
+  {
+    mode: 'debug',
+    name: '디버깅',
+    text: '운영진의 대응을 보고 템플릿을 쓰고, AI 가 어떤 답을 내는지 확인한다. 어드민 서버에는 아무것도 저장하지 않고 이 서버에 기록만 한다. 경과는 디버깅 탭에서 본다.',
+  },
+  {
+    mode: 'live',
+    name: '운영',
+    text: '답변을 실제로 어드민 서버에 저장한다. 저장한 답변은 비노출이라 어드민에서 사람이 노출을 켜야 수강생에게 보인다. 아래 자동 전송을 켜면 조건을 통과한 답변은 노출까지 켜서 바로 나간다.',
+  },
+]
 
-export const DebugBox: FC<{ debugMode: boolean }> = ({ debugMode }) => (
-  <section class="box" id="debug-box">
-    <h2>
-      디버깅 모드 <span class="tag">{debugMode ? '켜짐' : '꺼짐'}</span>
-    </h2>
-    <div class="in">
-      <p>
-        {debugMode
-          ? '유저에게는 아무것도 보내지 않는다. MCP 에서도 대시보드에서도 막혀 있다. 답변은 문의 내용, 참고한 템플릿, 쓴 답변과 함께 기록만 하고, 운영이었다면 자동 전송이었을지 초안이었을지도 남긴다. 이때 자동 전송 설정은 켜졌다고 가정해 판단한다. 경과는 디버깅 탭에서 본다.'
-          : '꺼져 있다. 조건을 통과한 답변은 실제로 유저에게 나간다.'}
-      </p>
-      <div class="actions">
-        <button
-          class={debugMode ? 'on' : ''}
-          hx-post="/settings/debug"
-          hx-vals={JSON.stringify({ value: debugMode ? '0' : '1' })}
-          hx-target="#debug-box"
-          hx-swap="outerHTML"
-          hx-confirm={debugMode ? '디버깅 모드를 끈다. 이후 자동 전송 조건을 통과한 답변은 실제로 유저에게 나간다. 계속할까?' : undefined}
-        >
-          {debugMode ? '디버깅 모드 끄기 (실제 전송 가능)' : '디버깅 모드 켜기'}
-        </button>
+export const ModeBox: FC<{ settings: Settings }> = ({ settings }) => {
+  const current = modeOf(settings)
+  const toggle = (kind: 'test' | 'live', on: boolean, label: string, confirm?: string) => (
+    <button
+      class={on ? 'on' : ''}
+      hx-post="/settings/auto"
+      hx-vals={JSON.stringify({ kind, value: on ? '0' : '1' })}
+      hx-target="#mode-box"
+      hx-swap="outerHTML"
+      hx-confirm={!on ? confirm : undefined}
+    >
+      {label} {on ? '켜짐' : '꺼짐'}
+    </button>
+  )
+  return (
+    <section class="box" id="mode-box">
+      <h2>
+        동작 모드 <span class="tag">지금 {MODE_INFO.find((m) => m.mode === current)?.name}</span>
+      </h2>
+      <div class="in">
+        {MODE_INFO.map((m) => (
+          <div>
+            <p>
+              <strong>{m.name}</strong> {m.mode === current ? <span class="tag">사용 중</span> : null}
+            </p>
+            <p>{m.text}</p>
+            {m.mode !== current ? (
+              <div class="actions">
+                <button
+                  hx-post="/settings/mode"
+                  hx-vals={JSON.stringify({ value: m.mode })}
+                  hx-target="#mode-box"
+                  hx-swap="outerHTML"
+                  hx-confirm={m.mode === 'live' ? '운영 모드로 바꾼다. 이후 AI 가 쓰는 답변이 어드민 서버에 실제로 저장된다. 계속할까?' : undefined}
+                >
+                  {m.name} 모드로 전환
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ))}
+        <hr />
+        <p>
+          <strong>자동 전송</strong>
+        </p>
+        <p>
+          디버깅에서는 테스트로, 운영에서는 실제로 쓴다. 템플릿의 자동 전송 허용이 켜져 있고 템플릿이 유효하며 하루 상한 안일 때만 해당한다. 조건에 안 맞는 답변은 어드민에 비노출로
+          저장된다.
+        </p>
+        <div class="actions">
+          {toggle('test', settings.debugAutoSendTest, '디버깅의 자동 전송 테스트')}
+          {toggle('live', settings.autoSendEnabled, '운영의 자동 전송', '운영 자동 전송을 켠다. 운영 모드에서 조건을 통과한 답변은 노출까지 켜져 수강생에게 바로 나간다. 계속할까?')}
+        </div>
+        <p class="muted">
+          {current === 'debug'
+            ? `지금은 디버깅이라 자동 전송 테스트(${settings.debugAutoSendTest ? '켜짐' : '꺼짐'})만 적용된다. 서버에는 아무것도 나가지 않는다.`
+            : current === 'live'
+              ? `지금은 운영이라 자동 전송(${settings.autoSendEnabled ? '켜짐' : '꺼짐'})이 적용된다. ${settings.autoSendEnabled ? '조건을 통과한 답변은 수강생에게 바로 나간다.' : '모든 답변은 비노출로 저장되고 어드민에서 정한다.'}`
+              : '읽기 전용이라 자동 전송은 적용되지 않는다.'}
+        </p>
       </div>
-    </div>
-  </section>
-)
+    </section>
+  )
+}
 
 export const Stats: FC<{ activeTemplates: number; drafts: number; sentToday: number; debugToday: number; maxSendPerDay: number }> = (p) => (
   <div class="stats">
@@ -361,16 +389,12 @@ export const SettingsBox: FC<{ settings: Settings; saved?: boolean }> = ({ setti
   <section class="box" id="settings-box">
     <h2>설정</h2>
     <form class="in" hx-post="/settings" hx-target="#settings-box" hx-swap="outerHTML">
-      <label class="inline">
-        <input type="checkbox" name="autoSendEnabled" checked={settings.autoSendEnabled} />
-        자동 전송 허용 (디버깅 기록에서 운영이었다면 어떻게 됐을지 판단하는 데만 쓴다. 디버깅이 꺼져 있으면 모든 답변이 어드민에 비노출로 저장된다)
-      </label>
       <label for="questionWindowDays">AI 답변 대상 기간 (일)</label>
       <input id="questionWindowDays" name="questionWindowDays" type="number" min="1" max="60" value={settings.questionWindowDays} />
       <p class="muted">문의 접수일이 오늘 포함 이 일수 안인 미답변 문의에만 AI 가 답한다. 더 오래된 문의는 읽지도 답하지도 않는다.</p>
-      <label for="maxSendPerDay">하루 전송 상한</label>
+      <label for="maxSendPerDay">하루 자동 전송 상한</label>
       <input id="maxSendPerDay" name="maxSendPerDay" type="number" min="1" max="200" value={settings.maxSendPerDay} />
-      <label for="answerFooter">답변 끝에 붙일 문구 (전송할 때만 붙는다)</label>
+      <label for="answerFooter">답변 끝에 붙일 문구 (운영 모드에서 서버에 저장할 때 붙는다)</label>
       <textarea id="answerFooter" name="answerFooter" rows={3}>{settings.answerFooter}</textarea>
       <div class="actions">
         <button type="submit">저장</button>
@@ -611,7 +635,7 @@ const DebugRecordCard: FC<{ r: Reply; policyTitles: Record<number, string> }> = 
       <span class="tag">{r.challengeTitle ?? `챌린지 ${r.challengeId}`}</span>
       {r.userName ? <span class="tag">{r.userName}</span> : null}
       <span class="tag">{r.templateTitle ? `템플릿: ${r.templateTitle}` : '템플릿 없음'}</span>
-      <span class="tag">{r.intended === 'send' ? '운영이었다면 자동 전송' : '운영이었다면 초안'}</span>
+      <span class="tag">{r.intended === 'send' ? '운영이었다면 자동 전송(노출)' : '운영이었다면 어드민 확인 대기(비노출)'}</span>
       <span class="tag">{r.policyIds.length > 0 ? `근거 정책 ${r.policyIds.map((i) => `#${i} ${policyTitles[i] ?? ''}`.trim()).join(', ')}` : '근거 정책 없음'}</span>
     </header>
     <div class="in">
@@ -824,8 +848,8 @@ export const WorkflowPage: FC<{ settings: Settings; lastRecordAt: string | null;
       <div class="in">
         <p class="lead">Claude 클라우드 예약 작업이 매일 00:00(자정, 한국 시간)에 이 순서로 문의를 처리한다. 모든 단계는 이 서버의 MCP 도구로 이뤄진다.</p>
         <p>
-          지금 상태: 읽기 전용 <span class="tag">{settings.readOnly ? '켜짐' : '꺼짐'}</span> 디버깅 모드{' '}
-          <span class="tag">{settings.debugMode ? '켜짐' : '꺼짐'}</span> 자동 전송 <span class="tag">{settings.autoSendEnabled ? '허용' : '꺼짐'}</span>
+          지금 상태: 동작 모드 <span class="tag">{MODE_NAME[modeOf(settings)]}</span> {modeOf(settings) === 'debug' ? '자동 전송 테스트' : '자동 전송'}{' '}
+          <span class="tag">{(modeOf(settings) === 'debug' ? settings.debugAutoSendTest : settings.autoSendEnabled) ? '켜짐' : '꺼짐'}</span>
         </p>
         <p>마지막 디버깅 기록 {lastRecordAt ?? '아직 없음'}, 오늘 기록 {todayCount}건. 오늘 00시 이후 기록이 0건이면 예약 작업이 돌지 않았거나 처리할 문의가 없었던 것이다.</p>
       </div>
@@ -894,7 +918,7 @@ export const WorkflowPage: FC<{ settings: Settings; lastRecordAt: string | null;
             <p>템플릿의 자동 전송 허용: 대시보드 템플릿 목록에서만 켠다.</p>
             <p>정책 원문: 호정님과 경지님이 정한다. AI 가 정리한 내용은 수정 이력에서 되돌린다.</p>
             <p>정책 삭제: 사람만 한다.</p>
-            <p>초안: 기록 메뉴에서 확인해 보내거나 버린다. 디버깅 모드가 켜져 있으면 보낼 수 없다.</p>
+            <p>동작 모드와 자동 전송: 설정 메뉴의 동작 모드에서만 바꾼다. 어드민에 비노출로 저장한 답변의 노출은 렛츠 어드민에서 정한다.</p>
           </div>
         </section>
         <section class="box">
@@ -955,9 +979,9 @@ export const WorkflowDocPage: FC<{ settings: Settings }> = ({ settings }) => (
     <section class="box">
       <h2>모드별 동작</h2>
       <div class="in">
-        <p>읽기 전용 켜짐: 쓰기 도구가 사라진다. 읽기와 경과 조회만 된다.</p>
-        <p>디버깅 모드 켜짐: 답변은 유저에게 가지 않고 기록만 된다. 이때 운영이었다면 자동 전송이었을지 초안이었을지도 함께 남는다. 전역 자동 전송이 꺼져 있어도 켜졌다고 가정해 판단한다.</p>
-        <p>디버깅 모드 꺼짐: 답변이 어드민 서버에 비노출로 저장되고 이 서버 기록에도 남는다. 수강생에게는 어드민에서 사람이 노출을 켜야 보인다. 하루 상한을 넘으면 저장이 거부된다.</p>
+        <p>읽기 전용: 쓰기 도구가 사라진다. 어떤 문의가 왔는지 읽기와 경과 조회만 된다.</p>
+        <p>디버깅: 어드민 서버에는 아무것도 저장하지 않고 이 서버에 기록만 한다. 자동 전송 테스트가 켜져 있으면 운영이었다면 자동 전송으로 노출됐을지, 어드민 비노출 저장이었을지도 함께 남는다.</p>
+        <p>운영: 답변이 어드민 서버에 비노출로 저장되고 이 서버에도 남는다. 자동 전송이 켜져 있으면 템플릿의 자동 전송 허용, 유효 기간, 하루 상한을 통과한 답변은 노출까지 켜서 수강생에게 바로 나간다. 그 밖의 답변은 어드민에서 사람이 노출을 켜야 보인다.</p>
       </div>
     </section>
 
@@ -966,7 +990,7 @@ export const WorkflowDocPage: FC<{ settings: Settings }> = ({ settings }) => (
       <div class="in">
         <p>디버깅 경과에서 어떤 유형이 운영이었다면 자동 전송으로 집계되고, 기록 목록의 답변이 정책과 어긋나지 않는지 사람이 확인한다.</p>
         <p>어긋남이 없는 유형의 템플릿만 템플릿 목록에서 자동 전송을 허용한다. 환불, 환급처럼 판단이 필요한 유형은 초안으로 둔다.</p>
-        <p>그다음 설정에서 디버깅 모드를 끄고 자동 전송을 허용한다. 처음에는 하루 상한을 작게 둔다.</p>
+        <p>그다음 동작 모드를 운영으로 바꾸고 자동 전송을 켠다. 처음에는 하루 상한을 작게 둔다.</p>
       </div>
     </section>
 
@@ -1002,7 +1026,7 @@ export const BackfillButton: FC<{ show: boolean }> = ({ show }) =>
 
 // ---------- 기록 ----------
 
-const REPLY_LABEL: Record<Reply['status'], string> = { draft: '초안', simulated: '디버깅 기록', sent: '어드민 저장(비노출)', failed: '실패', discarded: '버림' }
+const REPLY_LABEL: Record<Reply['status'], string> = { draft: '초안', simulated: '디버깅 기록', saved: '어드민 저장(비노출)', sent: '자동 전송(노출)', failed: '실패', discarded: '버림' }
 
 export const LogRow: FC<{ r: Reply; note?: string; canSend?: boolean }> = ({ r, note, canSend = true }) => (
   <tr id={`reply-${r.id}`}>
@@ -1088,11 +1112,18 @@ export const HomePage: FC<{
       <h2>현재 상태</h2>
       <div class="in">
         <p>
-          읽기 전용 <span class="tag">{settings.readOnly ? '켜짐' : '꺼짐'}</span> 디버깅 모드{' '}
-          <span class="tag">{settings.debugMode ? '켜짐' : '꺼짐'}</span> 자동 전송{' '}
-          <span class="tag">{settings.autoSendEnabled ? '허용' : '꺼짐'}</span>
+          동작 모드 <span class="tag">{MODE_NAME[modeOf(settings)]}</span> {modeOf(settings) === 'debug' ? '자동 전송 테스트' : '자동 전송'}{' '}
+          <span class="tag">{(modeOf(settings) === 'debug' ? settings.debugAutoSendTest : settings.autoSendEnabled) ? '켜짐' : '꺼짐'}</span>
         </p>
-        <p>{settings.debugMode ? '유저에게는 아무것도 나가지 않는다.' : '디버깅 모드가 꺼져 있다. 조건을 통과한 답변은 유저에게 나간다.'}</p>
+        <p>
+          {modeOf(settings) === 'readOnly'
+            ? '문의를 읽기만 한다. 아무것도 쓰지 않는다.'
+            : modeOf(settings) === 'debug'
+              ? '어드민 서버에는 아무것도 저장하지 않고 이 서버에 기록만 한다.'
+              : settings.autoSendEnabled
+                ? '답변을 어드민 서버에 저장한다. 자동 전송 조건을 통과한 답변은 노출까지 켜서 수강생에게 바로 나간다.'
+                : '답변을 어드민 서버에 비노출로 저장한다. 수강생에게 보일지는 어드민에서 정한다.'}
+        </p>
         <div class="actions"><a class="btn" href="/settings">설정에서 바꾼다</a></div>
       </div>
     </section>
@@ -1111,8 +1142,7 @@ export const PromptPage: FC = () => (
 
 export const SettingsModePage: FC<{ settings: Settings }> = ({ settings }) => (
   <Layout title="동작 모드" path="/settings">
-    <ReadOnlyBox readOnly={settings.readOnly} />
-    <DebugBox debugMode={settings.debugMode} />
+    <ModeBox settings={settings} />
   </Layout>
 )
 export const SettingsSendPage: FC<{ settings: Settings }> = ({ settings }) => (

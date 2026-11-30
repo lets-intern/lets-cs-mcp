@@ -25,6 +25,8 @@ export function question(over: Partial<Question> = {}): Question {
 export function fakeApi(initial: Question[]) {
   const questions = new Map(initial.map((q) => [q.id, q]))
   const saved: { challengeId: number; questionId: number; answer: string }[] = []
+  const visibility: { challengeId: number; questionId: number; isVisible: boolean }[] = []
+  const failVisibility = { value: false }
   const listCalls: { page?: number; size?: number; answerStatus?: string }[] = []
   const api = {
     async listQuestions(p: { answerStatus?: string; page?: number; size?: number }) {
@@ -37,12 +39,17 @@ export function fakeApi(initial: Question[]) {
       if (!q) throw new Error('404')
       return q
     },
+    async setVisibility(challengeId: number, questionId: number, isVisible: boolean) {
+      if (failVisibility.value) throw new Error('노출 API 오류')
+      visibility.push({ challengeId, questionId, isVisible })
+      return null
+    },
     async saveAnswer(challengeId: number, questionId: number, answer: string) {
       saved.push({ challengeId, questionId, answer })
       return null
     },
   } as unknown as LetsApi
-  return { api, saved, questions, listCalls }
+  return { api, saved, visibility, failVisibility, questions, listCalls }
 }
 
 export async function setup(initial: Question[] = [question()]) {

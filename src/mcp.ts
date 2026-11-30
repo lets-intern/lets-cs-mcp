@@ -12,6 +12,7 @@ import {
   existingPolicyIds,
   getPolicyDoc,
   getSettings,
+  modeOf,
   getTemplate,
   listActiveTemplates,
   listDebugRecords,
@@ -98,8 +99,9 @@ export async function createMcpServer(deps: Deps) {
         '템플릿은 그대로 보내는 문구가 아니라 문의에 맞춰 직접 쓸 때 참고하는 가이드다.',
         '운영정책 문서는 호정님과 경지님이 정한 기준이다. 환불, 환급, 페이백, 일정처럼 정책이 걸린 문의는 list_policy_docs 로 목차를 보고 get_policy_doc 으로 전문을 읽은 뒤 쓴다. 키워드로 찾으려면 search_policy_docs 를 쓴다. 답변할 때 근거로 삼은 정책 번호를 reply_question 의 policyIds 에 넣는다.',
         '정책 문서는 update_policy_doc 으로 정리할 수 있다(요약, 적용 상황, 태그, 본문 구조 정리). 의미를 바꾸지 말고, 고칠 때마다 editNote 에 이유를 적는다. 이전 내용은 이력에 남고 사람이 되돌릴 수 있다. 담당자와 원문 주소는 바꿀 수 없고, 삭제는 사람만 한다.',
-        '모드(읽기 전용, 디버깅, 자동 전송, 하루 상한, 답변 끝 문구)와 템플릿의 자동 전송 허용은 읽기만 되고 바꿀 수 없다. 사람이 대시보드 설정에서만 바꾼다.',
-        'debugMode 가 true 면 답변은 유저에게 가지 않고 기록만 된다. 이 기록을 보고 스스로 템플릿을 다듬는다.',
+        '동작 모드(mode)는 셋이다. readOnly 는 문의 읽기만 되고 쓰기 도구가 없다. debug 는 서버에 아무것도 저장하지 않고 기록만 해서, 이 기록을 보고 스스로 템플릿을 다듬는다. live 는 답변을 어드민 서버에 저장한다.',
+        'live 에서 저장한 답변은 비노출이라 수강생에게 안 보이고, 어드민에서 사람이 노출을 켜야 나간다. 자동 전송이 켜져 있고 템플릿의 자동 전송 허용과 유효 기간과 하루 상한을 모두 통과한 답변만 노출까지 켜져 바로 나간다. 노출은 내가 켤 수 없다.',
+        '모드, 자동 전송 설정, 하루 상한, 답변 끝 문구, 템플릿의 자동 전송 허용은 읽기만 되고 바꿀 수 없다. 사람이 대시보드 설정에서만 바꾼다.',
         `AI 가 답하는 문의는 접수일이 오늘 포함 최근 ${settings.questionWindowDays}일 안인 것만이다. 기간 밖의 오래된 문의는 읽지도 답하지도 않는다.`,
         '사람이 서버에 단 답변이 기준이다. compare_with_human_answers 로 내가 쓴 답과 사람이 단 답을 비교해, 차이가 반복되는 부분을 템플릿과 정책 정리에 반영해 스스로 배운다. 사람이 단 답을 내 답으로 덮어쓰지 않는다.',
         'page 는 모두 1부터 시작한다.',
@@ -163,6 +165,7 @@ export async function createMcpServer(deps: Deps) {
       return asText({
         today,
         readOnly: settings.readOnly,
+        mode: modeOf(settings),
         debugMode: settings.debugMode,
         autoSendEnabled: settings.autoSendEnabled,
         templates: templates.map((t) => ({
@@ -241,7 +244,7 @@ export async function createMcpServer(deps: Deps) {
     'get_overview',
     {
       description:
-        '대시보드 현황을 읽는다. 유효 템플릿 수, 대기 중 초안, 오늘 전송과 디버깅 기록 수, 현재 모드(읽기 전용, 디버깅, 자동 전송)와 하루 상한. 모드는 읽기만 되고 바꿀 수 없다. 사람이 대시보드 설정에서만 바꾼다.',
+        '대시보드 현황을 읽는다. 유효 템플릿 수, 대기 중 초안, 오늘 자동 전송과 디버깅 기록 수, 현재 동작 모드(mode: readOnly, debug, live)와 자동 전송 설정, 하루 상한. 모드는 읽기만 되고 바꿀 수 없다. 사람이 대시보드 설정에서만 바꾼다.',
       inputSchema: {},
     },
     async () => {
@@ -258,7 +261,10 @@ export async function createMcpServer(deps: Deps) {
         today,
         modes: {
           readOnly: settings.readOnly,
+          // readOnly: 읽기만. debug: 서버에 안 쓰고 기록만. live: 어드민 서버에 실제 저장
+          mode: modeOf(settings),
           debugMode: settings.debugMode,
+          debugAutoSendTest: settings.debugAutoSendTest,
           autoSendEnabled: settings.autoSendEnabled,
           maxSendPerDay: settings.maxSendPerDay,
           questionWindowDays: settings.questionWindowDays,
@@ -333,7 +339,7 @@ export async function createMcpServer(deps: Deps) {
     'compare_with_human_answers',
     {
       description:
-        '내가 쓴 답변(디버깅 기록과 초안)과, 같은 문의에 나중에 사람이 단 답변을 나란히 읽는다. 사람이 단 답변이 기준이다. ' +
+        '내가 쓴 답변(디버깅 기록, 어드민에 저장한 답변)과, 같은 문의에 나중에 사람이 단 답변을 나란히 읽는다. 사람이 단 답변이 기준이다. ' +
         '차이가 보이는 부분은 템플릿(update_template)과 정책 정리(update_policy_doc)에 반영해 스스로 배운다. ' +
         'AI 가 유저에게 보낸 적이 없는 문의만 대상이고, 서버가 AI 답변(answeredByAi)으로 표시한 것은 뺀다. 남은 답변은 사람이 단 것이다.',
       inputSchema: {
@@ -344,7 +350,7 @@ export async function createMcpServer(deps: Deps) {
     async ({ days, size }) => {
       const since = sinceKst(now(), days)
       const mine = (await listReplies(db, 200))
-        .filter((r) => (r.status === 'simulated' || r.status === 'draft') && r.updatedAt.slice(0, 10) >= since)
+        .filter((r) => (r.status === 'simulated' || r.status === 'draft' || r.status === 'saved' || r.status === 'sent') && r.updatedAt.slice(0, 10) >= since)
         .slice(0, 80)
       const pairs: unknown[] = []
       let checked = 0
@@ -545,8 +551,8 @@ export async function createMcpServer(deps: Deps) {
         description:
           '문의에 답변한다. body 는 문의 내용에 맞춰 직접 쓴 최종 답변이다. 템플릿 문구를 그대로 복사하지 말고 ' +
           '가이드를 참고해 그 문의에 맞게 쓴다. 참고한 템플릿의 id 를 templateId 로 넣는다. ' +
-          '디버깅 모드(debugMode)가 켜져 있으면 어떤 경우에도 서버에 저장하지 않고, 문의와 템플릿과 답변을 status 가 simulated 인 기록으로 남긴다. ' +
-          '꺼져 있으면 답변을 어드민 서버에 비노출 답변으로 저장하고(status sent) 이 서버 기록에도 남긴다. 수강생에게 보일지는 어드민에서 사람이 노출을 켜서 정한다. mode 는 구분 없이 같게 처리된다. ' +
+          '디버깅 모드면 어떤 경우에도 서버에 저장하지 않고, 문의와 템플릿과 답변을 status 가 simulated 인 기록으로 남긴다. ' +
+          '운영 모드면 답변을 어드민 서버에 비노출로 저장한다(status saved). 자동 전송이 켜져 있고 mode 가 send 이고 템플릿이 자동 전송 허용이며 유효하고 하루 상한 안이면 노출까지 켜서 수강생에게 바로 나간다(status sent). 그 밖에는 어드민에서 사람이 노출을 켜서 정한다. ' +
           '이미 답변이 달린 문의나 이미 전송한 문의는 거부된다.',
         inputSchema: {
           challengeId: z.number().int(),
