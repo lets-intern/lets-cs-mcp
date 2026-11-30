@@ -48,3 +48,24 @@ export function answerToText(answer: string | null | undefined): string | null {
     return raw
   }
 }
+
+// 어드민 편집기(Lexical)가 읽는 형식이다. 줄마다 문단 하나로 만들어 편집기에서 Enter 로 친 것과 같게 한다.
+// 일반 텍스트로 저장하면 어드민 편집기가 JSON 파싱에 실패해 빈 칸으로 보인다.
+export function textToLexical(text: string): string {
+  const paragraph = (line: string) => ({
+    children: line
+      ? [{ detail: 0, format: 0, mode: 'normal', style: '', text: line, type: 'text', version: 1 }]
+      : [],
+    direction: 'ltr',
+    format: '',
+    indent: 0,
+    type: 'paragraph',
+    version: 1,
+    textFormat: 0,
+    textStyle: '',
+  })
+  const lines = text.replace(/\r\n?/g, '\n').trim().split('\n')
+  return JSON.stringify({
+    root: { children: lines.map(paragraph), direction: 'ltr', format: '', indent: 0, type: 'root', version: 1 },
+  })
+}

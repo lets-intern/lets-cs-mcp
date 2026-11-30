@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { answerToText } from './dates.js'
 import { backfillQuestionDates, discardDraft, sendDraft, submitReply } from './reply.js'
 import { createTemplate, getReply, getSettings, insertReply, saveSettings, type TemplateFields } from './store.js'
 import { NOW, question, setup } from './test-helpers.js'
@@ -16,6 +17,15 @@ const tpl = (over: Partial<TemplateFields> = {}): TemplateFields => ({
 })
 
 const input = { challengeId: 10, questionId: 1, body: '홍길동님, 부분 환불만 가능합니다', mode: 'send' as const }
+
+// 예전 방식으로 만든 초안(평문 본문). 지금은 운영에서 초안이 만들어지지 않지만 남아 있을 수 있다.
+const legacyDraft = (deps: Parameters<typeof insertReply>[0] extends infer D ? { db: D } : never, questionId = 1) =>
+  insertReply(
+    deps.db,
+    { questionId, challengeId: 10, templateId: null, status: 'draft', body: '홍길동님, 부분 환불만 가능합니다', error: null, userName: null, questionTitle: null, note: null,
+      questionContent: null, questionCreatedAt: null, challengeTitle: null, templateTitle: null, intended: 'draft', policyIds: [] },
+    NOW,
+  )
 
 // 실제 전송 경로를 시험할 때: 읽기 전용과 디버깅 모드를 끈다.
 const live = { readOnly: false, debugMode: false }
@@ -48,8 +58,10 @@ describe('디버깅 모드', () => {
       questionContent: '환불하고 싶어요',
       challengeTitle: '11월 챌린지',
       userName: '홍길동',
-      body: '홍길동님, 부분 환불만 가능합니다\n\n렛츠커리어 드림',
     })
+    // DB 에도 어드민 편집기와 같은 Lexical 형식으로 저장하고, 읽을 때 텍스트로 바꾼다
+    expect(JSON.parse(row!.body).root.type).toBe('root')
+    expect(answerToText(row!.body)).toBe('홍길동님, 부분 환불만 가능합니다\n\n렛츠커리어 드림')
     expect(row?.note).toContain('운영이었다면 자동 전송')
   })
 
@@ -59,7 +71,8 @@ describe('디버깅 모드', () => {
     const r = await submitReply(deps, { ...input, mode: 'draft' })
     expect(r).toMatchObject({ ok: true, status: 'simulated' })
     const row = await getReply(deps.db, (r as { replyId: number }).replyId)
-    expect(row).toMatchObject({ intended: 'draft', body: '홍길동님, 부분 환불만 가능합니다' })
+    expect(row?.intended).toBe('draft')
+    expect(answerToText(row!.body)).toBe('홍길동님, 부분 환불만 가능합니다')
     expect(row?.note).toBe('운영이었다면 초안: mode=draft 로 요청됨')
     expect(saved).toHaveLength(0)
   })
@@ -86,7 +99,8 @@ describe('디버깅 모드', () => {
     const b = await submitReply(deps, { ...input, body: '고친 답변', mode: 'draft' })
     expect(a.ok && b.ok && a.replyId === b.replyId).toBe(true)
     const row = await getReply(deps.db, (b as { replyId: number }).replyId)
-    expect(row).toMatchObject({ body: '고친 답변', templateTitle: null })
+    expect(row?.templateTitle).toBeNull()
+    expect(answerToText(row!.body)).toBe('고친 답변')
   })
 
   it('운영이었다면 자동 전송이었을 건수에도 하루 상한을 적용한다', async () => {
@@ -101,14 +115,11 @@ describe('디버깅 모드', () => {
     expect(rowB?.note).toContain('상한')
   })
 
-  it('운영에서 만든 초안도 디버깅 모드를 켜면 보낼 수 없다', async () => {
+  it('남아 있는 초안도 디버깅 모드를 켜면 보낼 수 없다', async () => {
     const { deps, saved } = await setup()
-    await saveSettings(deps.db, { ...live })
-    const draft = await submitReply(deps, { ...input, mode: 'draft' })
-    if (!draft.ok) throw new Error('draft failed')
-
-    await saveSettings(deps.db, { debugMode: true })
-    expect(await sendDraft(deps, draft.replyId)).toEqual({ ok: false, reason: '디버깅 모드라 유저에게 보낼 수 없다' })
+    await saveSettings(deps.db, { ...live, debugMode: true })
+    const draft = await legacyDraft(deps)
+    expect(await sendDraft(deps, draft.id)).toEqual({ ok: false, reason: '디버깅 모드라 유저에게 보낼 수 없다' })
     expect(saved).toHaveLength(0)
   })
 
@@ -137,46 +148,38 @@ describe('운영 모드 (디버깅 모드 꺼짐)', () => {
     expect((await submitReply(deps, { ...input, body: '{{userName}}님' })).ok).toBe(false)
   })
 
-  it('draft 는 저장만 하고 보내지 않으며 다시 부르면 같은 초안을 갱신한다', async () => {
-    const { deps, saved } = await setup()
-    await saveSettings(deps.db, live)
-    const a = await submitReply(deps, { ...input, mode: 'draft' })
-    const b = await submitReply(deps, { ...input, body: '고친 본문', mode: 'draft' })
-    expect(a.ok && b.ok && a.replyId === b.replyId).toBe(true)
-    expect(a).toMatchObject({ status: 'draft' })
-    expect(saved).toHaveLength(0)
+  it('draft 와 send 모두 어드민에 비노출 답변으로 저장하고, 서버와 DB 모두 Lexical 형식이다', async () => {
+    const { deps, saved } = await setup([question({ id: 1 }), question({ id: 2 })])
+    await saveSettings(deps.db, { ...live, answerFooter: '렛츠커리어 드림' })
+    for (const [id, mode] of [[1, 'draft'], [2, 'send']] as const) {
+      const r = await submitReply(deps, { ...input, questionId: id, mode })
+      expect(r).toMatchObject({ ok: true, status: 'sent' })
+      const row = await getReply(deps.db, (r as { replyId: number }).replyId)
+      expect(JSON.parse(row!.body).root.type).toBe('root')
+      expect(answerToText(row!.body)).toBe('홍길동님, 부분 환불만 가능합니다\n\n렛츠커리어 드림')
+    }
+    expect(saved).toHaveLength(2)
+    for (const s of saved) {
+      expect(JSON.parse(s.answer).root.children.length).toBe(3) // 본문, 빈 줄, 푸터가 문단 하나씩
+      expect(answerToText(s.answer)).toBe('홍길동님, 부분 환불만 가능합니다\n\n렛츠커리어 드림')
+    }
   })
 
-  it('send 라도 자동 전송이 꺼져 있으면 초안이 된다', async () => {
+  it('서버에 저장한 답변은 어드민 편집기 형식이고 같은 문의에 다시 쓰지 않는다', async () => {
     const { deps, saved } = await setup()
     await saveSettings(deps.db, live)
-    const t = await createTemplate(deps.db, tpl(), NOW)
-    const r = await submitReply(deps, { ...input, templateId: t.id })
-    expect(r).toMatchObject({ ok: true, status: 'draft' })
-    expect(saved).toHaveLength(0)
-  })
-
-  it('조건을 모두 통과하면 푸터를 붙여 전송하고, 같은 문의에 다시 보내지 않는다', async () => {
-    const { deps, saved } = await setup()
-    await saveSettings(deps.db, { ...live, autoSendEnabled: true, answerFooter: '렛츠커리어 드림' })
-    const t = await createTemplate(deps.db, tpl(), NOW)
-    const r = await submitReply(deps, { ...input, templateId: t.id })
-    expect(r).toMatchObject({ ok: true, status: 'sent' })
-    expect(saved).toEqual([{ challengeId: 10, questionId: 1, answer: '홍길동님, 부분 환불만 가능합니다\n\n렛츠커리어 드림' }])
-    expect(await submitReply(deps, { ...input, templateId: t.id })).toEqual({ ok: false, reason: '이미 전송한 문의다' })
+    await submitReply(deps, input)
+    expect(saved[0].answer.startsWith('{"root":{"children":[')).toBe(true)
+    expect(await submitReply(deps, input)).toEqual({ ok: false, reason: '이미 전송한 문의다' })
     expect(saved).toHaveLength(1)
   })
 
-  it('autoSend 가 아닌 템플릿, 기간이 지난 템플릿, 다른 챌린지 템플릿은 초안이 된다', async () => {
+  it('자동 전송 설정과 템플릿 조건은 운영 모드 저장에 영향을 주지 않는다(노출은 어드민이 정한다)', async () => {
     const { deps, saved } = await setup()
-    await saveSettings(deps.db, { ...live, autoSendEnabled: true })
+    await saveSettings(deps.db, { ...live, autoSendEnabled: false })
     const manual = await createTemplate(deps.db, tpl({ autoSend: false }), NOW)
-    const expired = await createTemplate(deps.db, tpl({ validUntil: '2026-11-01' }), NOW)
-    const other = await createTemplate(deps.db, tpl({ challengeId: 99 }), NOW)
-    for (const id of [manual.id, expired.id, other.id]) {
-      expect(await submitReply(deps, { ...input, templateId: id })).toMatchObject({ ok: true, status: 'draft' })
-    }
-    expect(saved).toHaveLength(0)
+    expect(await submitReply(deps, { ...input, templateId: manual.id })).toMatchObject({ ok: true, status: 'sent' })
+    expect(saved).toHaveLength(1)
   })
 
   it('이미 답변이 달린 문의는 거부한다', async () => {
@@ -186,41 +189,39 @@ describe('운영 모드 (디버깅 모드 꺼짐)', () => {
     expect(saved).toHaveLength(0)
   })
 
-  it('하루 전송 상한을 넘으면 초안이 된다', async () => {
+  it('하루 상한을 넘으면 저장하지 않는다', async () => {
     const { deps, saved } = await setup([question({ id: 1 }), question({ id: 2 })])
-    await saveSettings(deps.db, { ...live, autoSendEnabled: true, maxSendPerDay: 1 })
-    const t = await createTemplate(deps.db, tpl(), NOW)
-    expect(await submitReply(deps, { ...input, questionId: 1, templateId: t.id })).toMatchObject({ status: 'sent' })
-    expect(await submitReply(deps, { ...input, questionId: 2, templateId: t.id })).toMatchObject({ status: 'draft' })
+    await saveSettings(deps.db, { ...live, maxSendPerDay: 1 })
+    expect(await submitReply(deps, { ...input, questionId: 1 })).toMatchObject({ status: 'sent' })
+    expect(await submitReply(deps, { ...input, questionId: 2 })).toMatchObject({ ok: false })
     expect(saved).toHaveLength(1)
   })
 
-  it('초안은 읽기 전용이 아닐 때만 보내고, 그 사이 답변이 달리면 막고, 버릴 수 있다', async () => {
+  it('남아 있는 초안은 읽기 전용이 아닐 때만 보내고, 그 사이 답변이 달리면 막고, 버릴 수 있다', async () => {
     const { deps, saved, questions } = await setup()
     await saveSettings(deps.db, live)
-    const draft = await submitReply(deps, { ...input, mode: 'draft' })
-    if (!draft.ok) throw new Error('draft failed')
+    const draft = await legacyDraft(deps)
 
     await saveSettings(deps.db, { readOnly: true })
-    expect((await sendDraft(deps, draft.replyId)).ok).toBe(false)
+    expect((await sendDraft(deps, draft.id)).ok).toBe(false)
     await saveSettings(deps.db, { readOnly: false })
 
     questions.set(1, question({ answerStatus: 'COMPLETED', answer: '사람이 답함' }))
-    expect((await sendDraft(deps, draft.replyId)).ok).toBe(false)
+    expect((await sendDraft(deps, draft.id)).ok).toBe(false)
     expect(saved).toHaveLength(0)
 
-    expect(await discardDraft(deps, draft.replyId)).toBe(true)
+    expect(await discardDraft(deps, draft.id)).toBe(true)
     questions.set(1, question())
-    expect(await sendDraft(deps, draft.replyId)).toMatchObject({ ok: false })
+    expect(await sendDraft(deps, draft.id)).toMatchObject({ ok: false })
   })
 
-  it('조건이 맞으면 초안을 실제로 전송한다', async () => {
+  it('남아 있는 초안을 보내면 푸터를 붙여 Lexical 로 어드민에 저장한다', async () => {
     const { deps, saved } = await setup()
     await saveSettings(deps.db, { ...live, answerFooter: '드림' })
-    const draft = await submitReply(deps, { ...input, mode: 'draft' })
-    if (!draft.ok) throw new Error('draft failed')
-    expect(await sendDraft(deps, draft.replyId)).toMatchObject({ ok: true, status: 'sent' })
-    expect(saved).toEqual([{ challengeId: 10, questionId: 1, answer: '홍길동님, 부분 환불만 가능합니다\n\n드림' }])
+    const draft = await legacyDraft(deps)
+    expect(await sendDraft(deps, draft.id)).toMatchObject({ ok: true, status: 'sent' })
+    expect(answerToText(saved[0].answer)).toBe('홍길동님, 부분 환불만 가능합니다\n\n드림')
+    expect(JSON.parse((await getReply(deps.db, draft.id))!.body).root.type).toBe('root')
   })
 })
 
@@ -243,5 +244,17 @@ describe('문의 접수일', () => {
     expect(await backfillQuestionDates(deps)).toEqual({ filled: 1, failed: 1 })
     expect((await getReply(deps.db, ok.id))?.questionCreatedAt).toBe('2026-11-20 08:00:00')
     expect((await getReply(deps.db, gone.id))?.questionCreatedAt).toBeNull()
+  })
+})
+
+describe('textToLexical', () => {
+  it('줄마다 문단이 되고 읽으면 원래 텍스트가 나온다', async () => {
+    const { textToLexical } = await import('./dates.js')
+    const text = '안녕하세요.\n\n첫째 줄\n둘째 줄\n\n감사합니다'
+    const json = JSON.parse(textToLexical(text))
+    expect(json.root.children.map((c: { type: string }) => c.type)).toEqual(Array(6).fill('paragraph'))
+    expect(json.root.children[1].children).toEqual([]) // 빈 줄은 빈 문단
+    expect(answerToText(textToLexical(text))).toBe(text)
+    expect(answerToText(textToLexical('\n가\r\n나\n'))).toBe('가\n나') // 앞뒤 빈 줄은 버리고 CRLF 는 줄바꿈으로
   })
 })

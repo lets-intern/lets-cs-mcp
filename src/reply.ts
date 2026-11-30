@@ -1,5 +1,5 @@
 import type { Db } from './db.js'
-import { normalizeDateTime, sinceKst, todayKst } from './dates.js'
+import { answerToText, normalizeDateTime, sinceKst, textToLexical, todayKst } from './dates.js'
 import type { LetsApi, Question } from './lets-api.js'
 import {
   countIntendedSendToday,
@@ -34,7 +34,8 @@ export const withFooter = (body: string, footer: string) => (footer.trim() ? `${
 async function deliverAnswer(deps: Deps, challengeId: number, questionId: number, answer: string): Promise<void> {
   const { debugMode } = await getSettings(deps.db)
   if (debugMode) throw new Error('디버깅 모드에서는 유저에게 답변을 보낼 수 없다')
-  await deps.api.saveAnswer(challengeId, questionId, answer)
+  // 서버에는 어드민 편집기 형식(Lexical)으로 저장한다. 노출은 켜지 않는다. 노출은 어드민에서 사람이 정한다.
+  await deps.api.saveAnswer(challengeId, questionId, textToLexical(answer))
 }
 
 export type SubmitInput = {
@@ -118,12 +119,12 @@ export async function submitReply(deps: Deps, input: SubmitInput): Promise<Reply
       ? updateReply(
           db,
           open.id,
-          { status, body: text, templateId: input.templateId ?? null, templateTitle: template?.title ?? null, intended, note, policyIds, questionCreatedAt: base.questionCreatedAt },
+          { status, body: textToLexical(text), templateId: input.templateId ?? null, templateTitle: template?.title ?? null, intended, note, policyIds, questionCreatedAt: base.questionCreatedAt },
           now(),
         )
-      : insertReply(db, { ...base, status, body: text, note }, now())
+      : insertReply(db, { ...base, status, body: textToLexical(text), note }, now())
 
-  const finalBody = intended === 'send' ? withFooter(body, settings.answerFooter) : body
+  const finalBody = intended === 'send' || !settings.debugMode ? withFooter(body, settings.answerFooter) : body
 
   if (settings.debugMode) {
     // 유저에게는 보내지 않는다. 문의와 템플릿, 쓴 답변, 운영이었다면 어떻게 됐을지를 남긴다.
@@ -135,20 +136,18 @@ export async function submitReply(deps: Deps, input: SubmitInput): Promise<Reply
     return { ok: true, status: 'simulated', replyId: row.id, note: '디버깅 모드라 유저에게 보내지 않고 기록만 했다' }
   }
 
-  if (intended === 'draft') {
-    const row = await upsert('draft', body, reason ?? '')
-    return { ok: true, status: 'draft', replyId: row.id, note: reason ? `${reason}. 초안으로 저장했다` : undefined }
-  }
-
+  // 디버깅이 꺼져 있으면 어드민에 바로 저장한다(노출 꺼짐). 수강생에게 보일지는 어드민에서 사람이 정한다.
+  const used = await countRepliesToday(db, todayKst(now()), 'sent')
+  if (used >= settings.maxSendPerDay) return fail(`오늘 어드민 전달 상한(${settings.maxSendPerDay}건)에 도달했다`)
   try {
     await deliverAnswer(deps, input.challengeId, input.questionId, finalBody)
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e)
-    if (!open) await insertReply(db, { ...base, status: 'failed', body, error, note: '렛츠 API 호출 실패' }, now())
-    return fail(`전송 실패: ${error}`)
+    if (!open) await insertReply(db, { ...base, status: 'failed', body: textToLexical(body), error, note: '렛츠 API 호출 실패' }, now())
+    return fail(`저장 실패: ${error}`)
   }
-  const row = await upsert('sent', finalBody, `자동 전송, 템플릿 #${input.templateId}`)
-  return { ok: true, status: 'sent', replyId: row.id }
+  const row = await upsert('sent', finalBody, '어드민에 비노출 답변으로 저장함')
+  return { ok: true, status: 'sent', replyId: row.id, note: '어드민에 비노출로 저장했다. 수강생에게 보일지는 어드민에서 사람이 정한다' }
 }
 
 // 대시보드에서 사람이 초안을 실제로 보낼 때. 자동 전송 조건은 보지 않지만
@@ -165,13 +164,13 @@ export async function sendDraft(deps: Deps, replyId: number): Promise<ReplyResul
   const question = await api.getQuestion(reply.challengeId, reply.questionId)
   if (isAnswered(question)) return fail('그 사이 답변이 달렸다. 초안을 버려야 한다')
 
-  const payload = withFooter(reply.body, settings.answerFooter)
+  const payload = withFooter(answerToText(reply.body) ?? '', settings.answerFooter)
   try {
     await deliverAnswer(deps, reply.challengeId, reply.questionId, payload)
   } catch (e) {
     return fail(`전송 실패: ${e instanceof Error ? e.message : String(e)}`)
   }
-  const row = await updateReply(db, reply.id, { status: 'sent', body: payload, note: '대시보드에서 사람이 전송' }, now())
+  const row = await updateReply(db, reply.id, { status: 'sent', body: textToLexical(payload), note: '어드민에 비노출 답변으로 저장함 (대시보드에서 사람이 보냄)' }, now())
   return { ok: true, status: 'sent', replyId: row.id }
 }
 

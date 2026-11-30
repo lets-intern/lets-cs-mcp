@@ -1,5 +1,5 @@
 import type { FC, PropsWithChildren } from 'hono/jsx'
-import { daysBetween } from './dates.js'
+import { answerToText, daysBetween } from './dates.js'
 import {
   templateStatus,
   type PolicyDoc,
@@ -235,7 +235,7 @@ export const ReadOnlyBox: FC<{ readOnly: boolean }> = ({ readOnly }) => (
       <p>
         {readOnly
           ? '쓰기가 막혀 있다. MCP 에서 reply_question 도구가 사라지고, 대시보드의 초안 전송도 막힌다. 읽기와 템플릿 편집만 된다.'
-          : '쓰기가 열려 있다. 답변 초안 저장과 전송이 가능하다.'}
+          : '쓰기가 열려 있다. 답변을 어드민에 비노출로 저장할 수 있다. 수강생에게 보일지는 어드민에서 정한다.'}
       </p>
       <div class="actions">
         <button
@@ -363,7 +363,7 @@ export const SettingsBox: FC<{ settings: Settings; saved?: boolean }> = ({ setti
     <form class="in" hx-post="/settings" hx-target="#settings-box" hx-swap="outerHTML">
       <label class="inline">
         <input type="checkbox" name="autoSendEnabled" checked={settings.autoSendEnabled} />
-        자동 전송 허용 (끄면 mode=send 도 모두 초안으로 저장된다. 켜도 디버깅 모드가 켜져 있으면 실제로는 보내지 않는다)
+        자동 전송 허용 (디버깅 기록에서 운영이었다면 어떻게 됐을지 판단하는 데만 쓴다. 디버깅이 꺼져 있으면 모든 답변이 어드민에 비노출로 저장된다)
       </label>
       <label for="questionWindowDays">AI 답변 대상 기간 (일)</label>
       <input id="questionWindowDays" name="questionWindowDays" type="number" min="1" max="60" value={settings.questionWindowDays} />
@@ -618,7 +618,7 @@ const DebugRecordCard: FC<{ r: Reply; policyTitles: Record<number, string> }> = 
       <p>문의: {r.questionTitle}</p>
       <pre>{r.questionContent ?? '(문의 내용이 기록되지 않았다)'}</pre>
       <p>단 답변 (유저에게 보내지 않음)</p>
-      <pre>{r.body}</pre>
+      <pre>{answerToText(r.body)}</pre>
       {r.note ? <p>사유: {r.note}</p> : null}
     </div>
   </article>
@@ -869,12 +869,12 @@ export const WorkflowPage: FC<{ settings: Settings; lastRecordAt: string | null;
               유저에게 보내지 않는다. 문의, 템플릿, 근거 정책, 쓴 답변, 운영이었다면 결과를 기록만 한다.
             </div>
             <div>
-              <div class="head">디버깅 꺼짐, 조건 통과</div>
-              자동 전송 허용, 유효한 템플릿, 템플릿의 자동 전송 허용, 하루 상한 이내일 때만 실제로 보낸다.
+              <div class="head">디버깅 꺼짐</div>
+              답변을 어드민 서버에 비노출로 저장하고 이 서버 기록에도 남긴다. 어드민에서 사람이 읽고 고친 뒤 노출을 켜야 수강생에게 보인다. 하루 상한을 넘으면 거부된다.
             </div>
             <div>
-              <div class="head">그 밖의 경우</div>
-              초안으로 저장한다. 사람이 대시보드 기록에서 확인하고 보내거나 버린다.
+              <div class="head">수강생에게 나가는 때</div>
+              어드민에서 노출을 켠 때만이다. AI 는 노출을 켤 수 없다.
             </div>
           </div>
         </Step>
@@ -957,7 +957,7 @@ export const WorkflowDocPage: FC<{ settings: Settings }> = ({ settings }) => (
       <div class="in">
         <p>읽기 전용 켜짐: 쓰기 도구가 사라진다. 읽기와 경과 조회만 된다.</p>
         <p>디버깅 모드 켜짐: 답변은 유저에게 가지 않고 기록만 된다. 이때 운영이었다면 자동 전송이었을지 초안이었을지도 함께 남는다. 전역 자동 전송이 꺼져 있어도 켜졌다고 가정해 판단한다.</p>
-        <p>디버깅 모드 꺼짐: 자동 전송 허용, 유효한 템플릿, 템플릿의 자동 전송 허용, 하루 상한 이내를 모두 만족하는 답변만 전송된다. 나머지는 초안이다.</p>
+        <p>디버깅 모드 꺼짐: 답변이 어드민 서버에 비노출로 저장되고 이 서버 기록에도 남는다. 수강생에게는 어드민에서 사람이 노출을 켜야 보인다. 하루 상한을 넘으면 저장이 거부된다.</p>
       </div>
     </section>
 
@@ -1002,7 +1002,7 @@ export const BackfillButton: FC<{ show: boolean }> = ({ show }) =>
 
 // ---------- 기록 ----------
 
-const REPLY_LABEL: Record<Reply['status'], string> = { draft: '초안', simulated: '디버깅 기록', sent: '전송됨', failed: '실패', discarded: '버림' }
+const REPLY_LABEL: Record<Reply['status'], string> = { draft: '초안', simulated: '디버깅 기록', sent: '어드민 저장(비노출)', failed: '실패', discarded: '버림' }
 
 export const LogRow: FC<{ r: Reply; note?: string; canSend?: boolean }> = ({ r, note, canSend = true }) => (
   <tr id={`reply-${r.id}`}>
@@ -1014,7 +1014,7 @@ export const LogRow: FC<{ r: Reply; note?: string; canSend?: boolean }> = ({ r, 
       {lagText(r) ? <p>{lagText(r)}</p> : null}
     </td>
     <td>
-      <pre>{r.body}</pre>
+      <pre>{answerToText(r.body)}</pre>
       {r.error ? <p>오류: {r.error}</p> : null}
       {r.note ? <p>사유: {r.note}</p> : null}
       {note ? <p>{note}</p> : null}
@@ -1027,7 +1027,7 @@ export const LogRow: FC<{ r: Reply; note?: string; canSend?: boolean }> = ({ r, 
       {r.status === 'draft' ? (
         <div class="actions">
           {canSend ? (
-            <button hx-post={`/replies/${r.id}/send`} hx-target={`#reply-${r.id}`} hx-swap="outerHTML" hx-confirm="고객에게 이 답변을 실제로 보낸다. 계속할까?">전송</button>
+            <button hx-post={`/replies/${r.id}/send`} hx-target={`#reply-${r.id}`} hx-swap="outerHTML" hx-confirm="어드민에 비노출 답변으로 저장한다. 수강생에게 보일지는 어드민에서 정한다. 계속할까?">어드민에 저장</button>
           ) : null}
           <button hx-post={`/replies/${r.id}/discard`} hx-target={`#reply-${r.id}`} hx-swap="outerHTML">버리기</button>
         </div>

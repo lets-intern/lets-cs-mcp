@@ -306,26 +306,31 @@ describe('대시보드', () => {
     expect((await app.request('/debug?days=7', { headers: { cookie } })).status).toBe(200)
   })
 
-  it('기록 화면에서 초안을 보낼 수 있다', async () => {
+  it('기록 화면에서 남아 있는 초안을 어드민에 저장할 수 있다', async () => {
     const { app, deps, saved } = await setup()
-    const { submitReply } = await import('./reply.js')
+    const { insertReply } = await import('./store.js')
     await saveSettings(deps.db, { readOnly: false, debugMode: false })
-    await submitReply(deps, { challengeId: 10, questionId: 1, body: '안내', mode: 'draft' })
+    await insertReply(
+      deps.db,
+      { questionId: 1, challengeId: 10, templateId: null, status: 'draft', body: '안내', error: null, userName: null, questionTitle: null, note: null,
+        questionContent: null, questionCreatedAt: null, challengeTitle: null, templateTitle: null, intended: 'draft', policyIds: [] },
+      new Date('2026-11-27T01:00:00Z'),
+    )
     const cookie = await login(app)
     const log = await (await app.request('/log', { headers: { cookie } })).text()
     expect(log).toContain('초안')
-    expect(log).toContain('>전송<')
+    expect(log).toContain('>어드민에 저장<')
 
     await saveSettings(deps.db, { debugMode: true })
     const blocked = await (await app.request('/log', { headers: { cookie } })).text()
-    expect(blocked).not.toContain('>전송<')
+    expect(blocked).not.toContain('>어드민에 저장<')
     const refused = await app.request('/replies/1/send', form(cookie, ''))
     expect(await refused.text()).toContain('디버깅 모드라 유저에게 보낼 수 없다')
     expect(saved).toHaveLength(0)
 
     await saveSettings(deps.db, { debugMode: false })
     const sent = await app.request('/replies/1/send', form(cookie, ''))
-    expect(await sent.text()).toContain('전송됨')
+    expect(await sent.text()).toContain('어드민 저장(비노출)')
     expect(saved).toHaveLength(1)
   })
 })

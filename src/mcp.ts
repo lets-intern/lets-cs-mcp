@@ -322,7 +322,7 @@ export async function createMcpServer(deps: Deps) {
           templateTitle: r.templateTitle,
           intended: r.intended,
           policyIds: r.policyIds,
-          answer: r.body,
+          answer: answerToText(r.body),
           note: r.note,
         })),
       })
@@ -363,7 +363,7 @@ export async function createMcpServer(deps: Deps) {
             questionContent: r.questionContent,
             questionCreatedAt: r.questionCreatedAt,
             humanAnswer: human,
-            myAnswer: r.body,
+            myAnswer: answerToText(r.body),
             myRecordedAt: r.createdAt,
             templateId: r.templateId,
             templateTitle: r.templateTitle,
@@ -381,7 +381,7 @@ export async function createMcpServer(deps: Deps) {
       description: '최근 답변 기록(초안, 전송됨, 실패)을 읽는다.',
       inputSchema: { limit: z.number().int().min(1).max(100).default(20) },
     },
-    async ({ limit }) => asText(await listReplies(db, limit)),
+    async ({ limit }) => asText((await listReplies(db, limit)).map((r) => ({ ...r, body: answerToText(r.body) }))),
   )
 
   // 읽기 전용이면 쓰기 도구를 아예 등록하지 않는다.
@@ -545,8 +545,8 @@ export async function createMcpServer(deps: Deps) {
         description:
           '문의에 답변한다. body 는 문의 내용에 맞춰 직접 쓴 최종 답변이다. 템플릿 문구를 그대로 복사하지 말고 ' +
           '가이드를 참고해 그 문의에 맞게 쓴다. 참고한 템플릿의 id 를 templateId 로 넣는다. ' +
-          "mode 'send' 는 전역 자동 전송이 켜져 있고 템플릿이 autoSend 이고 유효할 때만 실제로 전송되고, 아니면 초안으로 저장된다. " +
-          '디버깅 모드(debugMode)가 켜져 있으면 어떤 경우에도 유저에게 보내지 않고, 문의와 템플릿과 답변을 status 가 simulated 인 기록으로 남긴다. ' +
+          '디버깅 모드(debugMode)가 켜져 있으면 어떤 경우에도 서버에 저장하지 않고, 문의와 템플릿과 답변을 status 가 simulated 인 기록으로 남긴다. ' +
+          '꺼져 있으면 답변을 어드민 서버에 비노출 답변으로 저장하고(status sent) 이 서버 기록에도 남긴다. 수강생에게 보일지는 어드민에서 사람이 노출을 켜서 정한다. mode 는 구분 없이 같게 처리된다. ' +
           '이미 답변이 달린 문의나 이미 전송한 문의는 거부된다.',
         inputSchema: {
           challengeId: z.number().int(),
