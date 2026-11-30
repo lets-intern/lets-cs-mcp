@@ -696,5 +696,13 @@ describe('AI 답변 대상 기간', () => {
 
     const q = await call(app, 'get_question', { challengeId: 10, questionId: 1 })
     expect(q.body.answer).toBe('사람이 단 답1\n두 번째 줄') // 다른 도구도 평문으로 준다
+    expect(q.body.answeredByAi).toBe(false) // 필드가 없던 서버 응답은 사람 답변으로 본다
+
+    // 서버가 AI 답변으로 표시한 것은 사람 답변 기준 학습에서 제외한다
+    questions.set(2, question({ id: 2, answerStatus: 'COMPLETED', answer: 'AI 가 남긴 답', answeredByAi: true, answeredAt: '2026-11-30T01:00:00' }))
+    r = await call(app, 'compare_with_human_answers', {})
+    expect(r.body.found).toBe(1)
+    expect(r.body.pairs.map((p: { questionId: number }) => p.questionId)).toEqual([1])
+    expect((await call(app, 'get_question', { challengeId: 10, questionId: 2 })).body).toMatchObject({ answeredByAi: true, answeredAt: '2026-11-30T01:00:00' })
   })
 })

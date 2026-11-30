@@ -44,6 +44,8 @@ export function pickQuestion(q: Question) {
     title: q.title,
     content: q.content,
     answer: answerToText(q.answer),
+    answeredByAi: q.answeredByAi ?? false,
+    answeredAt: q.answeredAt ?? null,
     challengeId: q.challengeId,
     challengeTitle: q.challengeTitle,
     userName: q.userName,
@@ -333,7 +335,7 @@ export async function createMcpServer(deps: Deps) {
       description:
         '내가 쓴 답변(디버깅 기록과 초안)과, 같은 문의에 나중에 사람이 단 답변을 나란히 읽는다. 사람이 단 답변이 기준이다. ' +
         '차이가 보이는 부분은 템플릿(update_template)과 정책 정리(update_policy_doc)에 반영해 스스로 배운다. ' +
-        'AI 가 유저에게 보낸 적이 없는 문의만 대상이라 서버에 달린 답변은 사람이 단 것이다.',
+        'AI 가 유저에게 보낸 적이 없는 문의만 대상이고, 서버가 AI 답변(answeredByAi)으로 표시한 것은 뺀다. 남은 답변은 사람이 단 것이다.',
       inputSchema: {
         days: z.number().int().min(1).max(60).default(14).describe('최근 며칠 동안 내가 기록한 것 중에서'),
         size: z.number().int().min(1).max(20).default(10).describe('비교할 쌍의 최대 개수'),
@@ -353,7 +355,8 @@ export async function createMcpServer(deps: Deps) {
           const q = looked[k]
           checked++
           const human = answerToText(q?.answer)
-          if (!q || !human?.trim() || pairs.length >= size) return
+          // 서버가 AI 답변이라고 표시한 것은 사람 답변이 아니라서 학습 기준에서 뺀다
+          if (!q || q.answeredByAi === true || !human?.trim() || pairs.length >= size) return
           pairs.push({
             questionId: r.questionId,
             challengeTitle: r.challengeTitle,

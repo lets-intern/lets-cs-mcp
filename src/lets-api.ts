@@ -11,6 +11,9 @@ export type Question = {
   title: string
   content: string
   answer: string | null
+  // 서버가 이 답변을 화이트리스트의 AI 계정이 저장했다고 알려 준다. 서버가 배포되기 전에는 없다
+  answeredByAi?: boolean
+  answeredAt?: string | null
   isVisible: boolean
   challengeId: number
   challengeTitle: string
